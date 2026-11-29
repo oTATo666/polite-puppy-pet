@@ -353,8 +353,13 @@ def verify_package(
     data_dir: Path | None = None,
     conn=None,
     now_dt: datetime | None = None,
+    persist: bool = True,
 ) -> dict:
-    """对单个 .zip 交付包做只读流式验收，落库并导出账本，返回结论卡。"""
+    """对单个 .zip 交付包做只读流式验收，落库并导出账本，返回结论卡。
+
+    persist=False 用于干跑预览：只算结论，不写 package_verifications/账本，
+    避免污染按整包 SHA 的去重账本导致正式跑漏验新包。
+    """
     path = Path(path)
     data_dir = paths.ensure_data_dir(data_dir)
     profile = load_profile(profile_name, data_dir)
@@ -424,15 +429,18 @@ def verify_package(
         result["downgrade_reasons"].append(f"包不可读：{type(exc).__name__}")
 
     result["verdict_label"] = VERDICT_LABELS[result["verdict"]]
-    try:
-        _persist(conn, data_dir, result, now_dt)
-    finally:
-        if own_conn:
-            conn.close()
+    if persist:
+        try:
+            _persist(conn, data_dir, result, now_dt)
+        finally:
+            if own_conn:
+                conn.close()
+    elif own_conn:
+        conn.close()
     return result
 
 
-def discover_packages(watch_dirs: list, conn) -> list[Path]:
+def discover_packages(watch_dirs: list, conn, *, hash_timeout_s: float = 120) -> list[Path]:
     """只读发现 watch_dirs 中尚未验过的 .zip（按整包 SHA-256 去重）。"""
     known = {
         row["package_sha256"]
@@ -452,7 +460,7 @@ def discover_packages(watch_dirs: list, conn) -> list[Path]:
                 continue
             seen.add(resolved)
             try:
-                digest = _file_sha256(file, time.monotonic() + 30)
+                digest = _file_sha256(file, time.monotonic() + hash_timeout_s)
             except (OSError, _Timeout):
                 continue
             if digest not in known:
@@ -460,12 +468,16 @@ def discover_packages(watch_dirs: list, conn) -> list[Path]:
     return found
 
 
-def discover_and_verify(cfg: dict, conn, data_dir: Path | None = None) -> list[dict]:
+def discover_and_verify(
+    cfg: dict, conn, data_dir: Path | None = None, *, persist: bool = True
+) -> list[dict]:
     """夜间日报联动：发现新包并排队只读验证，返回结论卡列表。"""
     data_dir = paths.ensure_data_dir(data_dir)
-    watch_dirs = cfg.get("verify", {}).get("watch_dirs", [])
-    packages = discover_packages(watch_dirs, conn)
+    verify_cfg = cfg.get("verify", {})
+    watch_dirs = verify_cfg.get("watch_dirs", [])
+    hash_timeout_s = float(verify_cfg.get("timeout_s", 120))
+    packages = discover_packages(watch_dirs, conn, hash_timeout_s=hash_timeout_s)
     results = []
     for package in packages:
-        results.append(verify_package(package, cfg, data_dir=data_dir, conn=conn))
+        results.append(verify_package(package, cfg, data_dir=data_dir, conn=conn, persist=persist))
     return results

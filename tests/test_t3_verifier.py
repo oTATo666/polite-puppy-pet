@@ -275,6 +275,33 @@ def test_nightly_dry_run_includes_verify_section(cfg, data_dir, tmp_path):
     assert "新包 1 个已验" in md
 
 
+def test_dry_run_verify_does_not_persist(cfg, data_dir, tmp_path):
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    assemble(watch / "delivery.zip")
+    cfg["verify"]["watch_dirs"] = [str(watch)]
+    result = nightly.run_nightly(cfg, data_dir, dry_run=True, notify_fn=lambda *a: None)
+    assert "【验包】" in Path(result["preview_path"]).read_text(encoding="utf-8")
+    conn = db.connect(data_dir / "puppy.db")
+    try:
+        assert conn.execute("SELECT count(*) FROM package_verifications").fetchone()[0] == 0
+    finally:
+        conn.close()
+    assert not list((data_dir / "ledgers").glob("verify_result_*.json")), "干跑不得写验包账本"
+
+
+def test_dry_run_then_formal_not_polluted(cfg, data_dir, tmp_path):
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    assemble(watch / "delivery.zip")
+    cfg["verify"]["watch_dirs"] = [str(watch)]
+    nightly.run_nightly(cfg, data_dir, dry_run=True, notify_fn=lambda *a: None)
+    formal = nightly.run_nightly(cfg, data_dir, notify_fn=lambda *a: None)
+    md = Path(formal["md_path"]).read_text(encoding="utf-8")
+    assert "【验包】" in md, "干跑不得污染去重账本导致正式跑漏验新包"
+    assert "可信" in md
+
+
 def _run_cli(args, data_dir):
     env = dict(os.environ, POLITE_PUPPY_DATA_DIR=str(data_dir))
     return subprocess.run(

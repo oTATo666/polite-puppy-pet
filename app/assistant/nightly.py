@@ -21,11 +21,13 @@ def business_window(report_date: str, cfg: dict) -> tuple[datetime, datetime]:
     return end - timedelta(days=1), end
 
 
-def _collect(cfg: dict, conn, start_dt: datetime, end_dt: datetime, data_dir: Path) -> dict:
+def _collect(
+    cfg: dict, conn, start_dt: datetime, end_dt: datetime, data_dir: Path, *, persist_verify: bool = True
+) -> dict:
     promise_data = promise_collector.collect_promise(cfg)
     fs_data = fs_collector.scan(cfg, start_dt.timestamp(), end_dt.timestamp())
     usage_data = usage_collector.summarize(conn, start_dt, end_dt)
-    verifications = verifier.discover_and_verify(cfg, conn, data_dir)
+    verifications = verifier.discover_and_verify(cfg, conn, data_dir, persist=persist_verify)
     return {
         "promise_online": promise_data["online"],
         "pending_cards": promise_data["pending_cards"],
@@ -118,7 +120,7 @@ def run_nightly(
 
     try:
         if dry_run:
-            data = _collect(cfg, conn, start_dt, end_dt, data_dir)
+            data = _collect(cfg, conn, start_dt, end_dt, data_dir, persist_verify=False)
             data["report_date"] = report_date
             rendered = report.render(data, cfg)
             preview = reports_dir / f"{report_date}_preview.md"
