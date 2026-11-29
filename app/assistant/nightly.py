@@ -99,7 +99,6 @@ def run_nightly(
     *,
     report_date: str | None = None,
     dry_run: bool = False,
-    now: bool = False,
     conn=None,
     now_dt: datetime | None = None,
     send_fn=None,
