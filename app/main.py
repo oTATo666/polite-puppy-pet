@@ -1,10 +1,10 @@
-"""CLI 入口。T0 阶段仅支持 --nightly --dry-run / --check-config / --version。"""
+"""CLI 入口：--version / --check-config / --check-task / --nightly [--dry-run] [--now]。"""
 from __future__ import annotations
 
 import argparse
 import sys
 
-from app.core import config, db, logging_setup, paths
+from app.core import config, db, logging_setup, paths, secrets
 
 __version__ = "4.2.0.dev0"
 
@@ -13,9 +13,20 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="polite-puppy-next")
     parser.add_argument("--version", action="store_true", help="打印版本号")
     parser.add_argument("--check-config", action="store_true", help="校验 config.json")
+    parser.add_argument("--check-task", action="store_true", help="自检凭据可读性与自监控健康")
     parser.add_argument("--nightly", action="store_true", help="夜间日报入口")
-    parser.add_argument("--dry-run", action="store_true", help="干跑：只初始化，不发信不写正式状态")
+    parser.add_argument("--dry-run", action="store_true", help="干跑：生成预览，不发信不写正式状态")
+    parser.add_argument("--now", action="store_true", help="立即生成今日日报（不等调度）")
+    parser.add_argument("--report-date", help="指定报告日期 YYYY-MM-DD（补跑）")
     return parser
+
+
+def _load(data_dir):
+    cfg_file = paths.config_path(data_dir)
+    cfg = config.load_config(cfg_file)
+    if not cfg_file.exists():
+        config.save_config(cfg_file, cfg)
+    return cfg
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,9 +40,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check_config:
         data_dir = paths.ensure_data_dir()
-        cfg_file = paths.config_path(data_dir)
         try:
-            cfg = config.load_config(cfg_file)
+            cfg = _load(data_dir)
         except config.ConfigError as exc:
             print(f"[check-config] FAIL: {exc}")
             return 1
@@ -43,25 +53,44 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.nightly:
-        if not args.dry_run:
-            print("完整夜间日报链路将在工单 T2 交付；当前仅支持 --nightly --dry-run")
-            return 2
+    if args.check_task:
+        from app.assistant import health
+
         data_dir = paths.ensure_data_dir()
-        logger = logging_setup.setup_logging(data_dir)
-        cfg_file = paths.config_path(data_dir)
-        cfg = config.load_config(cfg_file)
-        if not cfg_file.exists():
-            config.save_config(cfg_file, cfg)
+        cfg = _load(data_dir)
+        logging_setup.setup_logging(data_dir)
         conn = db.init_db(paths.db_path(data_dir))
         try:
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            cred_ok = secrets.credentials_available()
+            status = health.check_health(conn, cfg)
         finally:
             conn.close()
-        logger.info("nightly dry-run placeholder ok (schema_version=%s)", version)
+        print(f"[check-task] mail_enabled={cfg['mail']['enabled']} credentials_readable={cred_ok}")
+        print(f"[check-task] health_alert={status['alert']} reason={status['reason']}")
+        print("[check-task] 任务计划由用户手动运行 scripts/register_task.ps1 注册（程序不自动改系统计划）")
+        return 0
+
+    if args.nightly:
+        from app.assistant import nightly
+
+        data_dir = paths.ensure_data_dir()
+        cfg = _load(data_dir)
+        result = nightly.run_nightly(
+            cfg, data_dir, report_date=args.report_date, dry_run=args.dry_run, now=args.now
+        )
+        if result.get("dry_run"):
+            print(f"[nightly dry-run] OK date={result['report_date']} preview={result['preview_path']}")
+            print(f"[nightly dry-run] subject={result['subject']}")
+            return 0
+        if result.get("skipped"):
+            print(f"[nightly] SKIP date={result['report_date']} reason={result['reason']}（幂等）")
+            return 0
+        if result.get("failed"):
+            print(f"[nightly] FAILED date={result['report_date']} error_code={result['error_code']}")
+            return 1
         print(
-            f"[nightly dry-run] OK data_dir={data_dir} db_user_version={version} "
-            "占位干跑成功：采集/渲染/发信将在 T1–T2 交付"
+            f"[nightly] OK date={result['report_date']} status={result['status']} "
+            f"md={result['md_path']} mail_sent={result['mail']['sent']}"
         )
         return 0
 

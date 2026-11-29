@@ -1,0 +1,232 @@
+"""T2 夜间日报闭环测试：8 坏样本门禁 + 业务窗口/主题/转义/溢出/租约/健康。"""
+from __future__ import annotations
+
+import inspect
+import smtplib
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from app.assistant import health, mailer, nightly, report
+from app.core import config, db, logging_setup, secrets
+
+
+@pytest.fixture()
+def cfg():
+    return config.default_config()
+
+
+@pytest.fixture()
+def data_dir(tmp_path):
+    return tmp_path / "ud"
+
+
+def _noop(*args, **kwargs):
+    return None
+
+
+# ---------------- 坏样本 ① 转义 + 80 字截断 ----------------
+
+def test_escape_and_truncate_external_text(cfg):
+    data = {
+        "report_date": "2026-11-30",
+        "pending_cards": [{
+            "risk_label": "R2", "action": "<script>alert(1)</script>",
+            "target_display": "x" * 500, "summary_sha256_8": "abcd1234", "status": "pending",
+        }],
+    }
+    rendered = report.render(data, cfg)
+    assert "<script>alert(1)</script>" not in rendered["html"]
+    assert "&lt;script&gt;" in rendered["html"]
+    assert "x" * 500 not in rendered["html"]
+    assert "x" * 79 in rendered["html"]
+    assert "<script>alert(1)</script>" not in rendered["markdown"]
+
+
+# ---------------- 坏样本 ② 日报/日志授权码与正文 0 命中 ----------------
+
+def test_report_and_log_no_secrets(cfg, data_dir):
+    data = {
+        "report_date": "2026-11-30",
+        "pending_cards": [{"risk_label": "R1", "action": "archive", "target_display": "proj/a.zip",
+                           "summary_sha256_8": "abcd1234", "status": "pending"}],
+        "quota": {"pill_summary": "注意", "pill_severity": "amber", "has_estimated": True},
+    }
+    rendered = report.render(data, cfg)
+    for pattern in logging_setup._TOKEN_PATTERNS:
+        assert not pattern.search(rendered["markdown"])
+        assert not pattern.search(rendered["html"])
+    assert "授权码=" not in rendered["markdown"]
+
+    logger = logging_setup.setup_logging(data_dir)
+    logger.info("授权码=abcd123456 token=sk-abcdefgh12345678")
+    log_text = (data_dir / "logs" / "puppy.log").read_text(encoding="utf-8")
+    assert "abcd123456" not in log_text
+    assert "sk-abcdefgh12345678" not in log_text
+
+
+# ---------------- 坏样本 ③ 未配 SMTP 本地落盘不崩溃 ----------------
+
+def test_no_smtp_local_archive_ok(cfg, data_dir):
+    result = nightly.run_nightly(cfg, data_dir, notify_fn=_noop)
+    assert result["status"] == "generated"
+    assert Path(result["md_path"]).exists()
+    assert result["mail"]["reason"] == "mail_disabled"
+
+
+# ---------------- 坏样本 ④ SMTP 失败保留 .md 最多重试 3 次 ----------------
+
+def test_smtp_failure_keeps_md_retries_3(cfg, data_dir, monkeypatch):
+    cfg["mail"]["enabled"] = True
+    cfg["mail"]["smtp_host"] = "smtp.test"
+    monkeypatch.setattr(secrets, "credentials_available", lambda: True)
+
+    def failing_send(subject, html, c):
+        raise mailer.MailError("SMTPAuthenticationError")
+
+    result = nightly.run_nightly(cfg, data_dir, send_fn=failing_send, notify_fn=_noop)
+    assert result["status"] == "mail_failed"
+    assert result["mail"]["attempts"] == 3
+    assert Path(result["md_path"]).exists()
+
+
+# ---------------- 坏样本 ⑤ 连跑两次幂等不重复发信 ----------------
+
+def test_idempotent_no_duplicate_send(cfg, data_dir, monkeypatch):
+    cfg["mail"]["enabled"] = True
+    monkeypatch.setattr(secrets, "credentials_available", lambda: True)
+    calls = []
+
+    def ok_send(subject, html, c):
+        calls.append(1)
+        return {"sent": True}
+
+    first = nightly.run_nightly(cfg, data_dir, send_fn=ok_send, notify_fn=_noop)
+    second = nightly.run_nightly(cfg, data_dir, send_fn=ok_send, notify_fn=_noop)
+    assert first["status"] == "mailed"
+    assert second.get("skipped") is True
+    assert len(calls) == 1, "幂等：第二次不得重复发信"
+
+
+# ---------------- 坏样本 ⑥ generating 租约过期被接管 ----------------
+
+def test_lease_takeover_after_expiry(cfg, data_dir):
+    conn = db.init_db(data_dir / "puppy.db")
+    try:
+        conn.execute(
+            "INSERT INTO daily_reports(report_date, status, lease_until, attempts)"
+            " VALUES('2026-11-30', 'generating', '2020-01-01T00:00:00', 1)"
+        )
+        result = nightly.run_nightly(
+            cfg, data_dir, report_date="2026-11-30", conn=conn,
+            now_dt=datetime(2026, 11, 30, 23, 30), notify_fn=_noop,
+        )
+        assert not result.get("skipped")
+        assert result["status"] == "generated"
+    finally:
+        conn.close()
+
+
+# ---------------- 坏样本 ⑦ 异常 _FAILED.md + 超 26 小时健康告警 ----------------
+
+def test_exception_failed_md_and_health_alert(cfg, data_dir, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(nightly, "_collect", boom)
+    result = nightly.run_nightly(cfg, data_dir, notify_fn=_noop)
+    assert result["failed"] is True
+    assert result["failed_path"].endswith("_FAILED.md")
+    assert Path(result["failed_path"]).exists()
+
+    conn = db.init_db(data_dir / "puppy.db")
+    try:
+        now = datetime.now()
+        old = (now - timedelta(hours=27)).isoformat(timespec="seconds")
+        conn.execute(
+            "INSERT INTO scheduler_runs(started_at, finished_at, status) VALUES(?, ?, 'success')",
+            (old, old),
+        )
+        assert health.check_health(conn, cfg, now=now)["alert"] is True
+        recent = (now - timedelta(hours=1)).isoformat(timespec="seconds")
+        conn.execute(
+            "INSERT INTO scheduler_runs(started_at, finished_at, status) VALUES(?, ?, 'success')",
+            (recent, recent),
+        )
+        assert health.check_health(conn, cfg, now=now)["alert"] is False
+    finally:
+        conn.close()
+
+
+# ---------------- 坏样本 ⑧ mailer 签名无第三方收件人 + 收件人锁死本人 ----------------
+
+def test_mailer_signature_no_recipient_param():
+    params = set(inspect.signature(mailer.send_daily_report).parameters)
+    forbidden = {"recipient", "recipients", "to", "to_addr", "to_email", "to_address",
+                 "cc", "bcc", "mail_to", "email_to", "recipient_email"}
+    assert not (params & forbidden), f"mailer 签名禁止第三方收件人参数：{params & forbidden}"
+
+
+def test_mailer_recipient_locked_to_account(cfg, monkeypatch):
+    cfg["mail"]["enabled"] = True
+    cfg["mail"]["smtp_host"] = "smtp.test"
+    cfg["mail"]["smtp_ssl"] = True
+    monkeypatch.setattr(secrets, "get_account", lambda: "self@example.com")
+    monkeypatch.setattr(secrets, "get_auth_code", lambda: "authcode-secret")
+
+    class FakeSMTP:
+        instances = []
+
+        def __init__(self, host, port, timeout=None):
+            self.sent = None
+            FakeSMTP.instances.append(self)
+
+        def login(self, account, code):
+            self.login_args = (account, code)
+
+        def sendmail(self, from_addr, to_addrs, msg):
+            self.sent = (from_addr, to_addrs, msg)
+
+        def quit(self):
+            pass
+
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
+    result = mailer.send_daily_report("subj", "<p>hi</p>", cfg)
+    assert result["recipient"] == "self@example.com"
+    inst = FakeSMTP.instances[-1]
+    assert inst.sent[0] == "self@example.com"
+    assert inst.sent[1] == ["self@example.com"], "收件人必须恒等于登录账号本人"
+
+
+# ---------------- 业务窗口 / 主题 / 空板块 / 溢出 ----------------
+
+def test_business_window_locked(cfg):
+    start, end = nightly.business_window("2026-11-30", cfg)
+    assert start == datetime(2026, 11, 29, 23, 30)
+    assert end == datetime(2026, 11, 30, 23, 30)
+
+
+def test_subject_normal_when_empty(cfg):
+    rendered = report.render({"report_date": "2026-11-30"}, cfg)
+    assert rendered["subject"] == "【小狗日报】11-30 · 一切正常"
+    assert "【待审批】" not in rendered["markdown"], "空板块必须隐藏"
+
+
+def test_section_overflow_note(cfg):
+    cards = [{"risk_label": "R1", "action": f"a{i}", "target_display": "p/f",
+              "summary_sha256_8": "abcd1234", "status": "pending"} for i in range(8)]
+    rendered = report.render({"report_date": "2026-11-30", "pending_cards": cards}, cfg)
+    assert "另有 3 项" in rendered["markdown"]
+    assert "另有 3 项" in rendered["html"]
+
+
+def test_dry_run_preview_no_formal_state(cfg, data_dir):
+    result = nightly.run_nightly(cfg, data_dir, dry_run=True, notify_fn=_noop)
+    assert result["dry_run"] is True
+    assert Path(result["preview_path"]).exists()
+    conn = db.connect(data_dir / "puppy.db")
+    try:
+        assert conn.execute("SELECT count(*) FROM daily_reports").fetchone()[0] == 0
+    finally:
+        conn.close()
