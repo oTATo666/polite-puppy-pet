@@ -3,8 +3,8 @@
   "display_name": "诺言交付包验收模板",
   "evidence_file": "evidence.json",
   "sha256sums_file": "SHA256SUMS.txt",
-  "report_glob": "*acceptance_report*.json",
-  "inner_source_default": "dev_src.zip",
+  "report_glob": "*acceptance_report*",
+  "inner_source_glob": "*dev_src*.zip",
   "fields": {
     "report_hashes": "files_sha256",
     "report_commit": "git_commit_hash",
