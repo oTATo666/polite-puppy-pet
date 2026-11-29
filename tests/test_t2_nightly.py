@@ -230,3 +230,20 @@ def test_dry_run_preview_no_formal_state(cfg, data_dir):
         assert conn.execute("SELECT count(*) FROM daily_reports").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_backup_failure_does_not_fake_failed_md(cfg, data_dir, monkeypatch):
+    cfg["mail"]["enabled"] = True
+    monkeypatch.setattr(secrets, "credentials_available", lambda: True)
+
+    def boom_backup(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(nightly.backup, "create_snapshot", boom_backup)
+    result = nightly.run_nightly(
+        cfg, data_dir, send_fn=lambda s, h, c: {"sent": True}, notify_fn=_noop
+    )
+    assert result.get("failed") is not True
+    assert result["status"] == "mailed", "邮件已发，备份失败不得谎报失败"
+    assert Path(result["md_path"]).exists()
+    assert not list((data_dir / "reports").glob("*_FAILED.md"))

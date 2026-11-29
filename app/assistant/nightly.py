@@ -150,7 +150,10 @@ def run_nightly(
             _set_status(conn, report_date, "mail_failed", now_dt, error_code=mail_res["reason"])
             notify_fn("小狗日报发信失败", f"{report_date} 已本地存档，发信失败待补发。")
 
-        backup.create_snapshot(paths.db_path(data_dir), tag="nightly", backups_dir=data_dir / "backups")
+        try:
+            backup.create_snapshot(paths.db_path(data_dir), tag="nightly", backups_dir=data_dir / "backups")
+        except Exception as exc:  # noqa: BLE001 - 备份失败不影响已生成/已发信的日报主结论
+            logger.warning("夜间备份失败（%s），日报已生成，主结论不受影响", type(exc).__name__)
         health.finish_run(conn, run_id, "success", duration_ms=int((time.monotonic() - t0) * 1000), now=now_dt)
         return {
             "dry_run": False, "report_date": report_date, "md_path": str(md_path),

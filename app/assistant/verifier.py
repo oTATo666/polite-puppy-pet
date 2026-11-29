@@ -454,11 +454,16 @@ def verify_package(
 
 
 def discover_packages(watch_dirs: list, conn, *, hash_timeout_s: float = 120) -> list[Path]:
-    """只读发现 watch_dirs 中尚未验过的 .zip（按整包 SHA-256 去重）。"""
+    """只读发现 watch_dirs 中尚未验过的 .zip（按整包 SHA-256 去重）。
+
+    仅对确定性结论（trusted/partial/mismatch）去重；undetermined（如瞬时超时）
+    保留可重试，避免一次失败后永久漏验。
+    """
     known = {
         row["package_sha256"]
         for row in conn.execute(
-            "SELECT package_sha256 FROM package_verifications WHERE package_sha256 IS NOT NULL"
+            "SELECT DISTINCT package_sha256 FROM package_verifications"
+            " WHERE package_sha256 IS NOT NULL AND verdict IN ('trusted', 'partial', 'mismatch')"
         )
     }
     found: list[Path] = []

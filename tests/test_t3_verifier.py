@@ -281,6 +281,25 @@ def test_discover_dedup_by_sha(cfg, data_dir, tmp_path):
         conn.close()
 
 
+def test_undetermined_package_retryable(cfg, data_dir, tmp_path):
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    pkg = assemble(watch / "p.zip")
+    conn = db.init_db(data_dir / "puppy.db")
+    try:
+        tight = dict(cfg)
+        tight["verify"] = dict(cfg["verify"])
+        tight["verify"]["max_members"] = 1
+        bad = verifier.verify_package(pkg, tight, data_dir=data_dir, conn=conn)
+        assert bad["verdict"] == "undetermined"
+        assert len(verifier.discover_packages([str(watch)], conn)) == 1, "undetermined 应可重试"
+        good = verifier.verify_package(pkg, cfg, data_dir=data_dir, conn=conn)
+        assert good["verdict"] == "trusted"
+        assert verifier.discover_packages([str(watch)], conn) == [], "确定性结论后才去重"
+    finally:
+        conn.close()
+
+
 def test_nightly_dry_run_includes_verify_section(cfg, data_dir, tmp_path):
     watch = tmp_path / "watch"
     watch.mkdir()
