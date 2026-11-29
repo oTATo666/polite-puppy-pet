@@ -55,7 +55,9 @@ def render(data: dict, cfg: dict) -> dict:
     if commitments:
         glance.append(f"到期承诺 {len(commitments)} 项")
     if verifications:
-        glance.append(f"新包 {len(verifications)} 个已验")
+        bad = sum(1 for v in verifications if v.get("verdict") == "mismatch")
+        note = f"（{bad} 个不吻合）" if bad else ""
+        glance.append(f"新包 {len(verifications)} 个已验{note}")
     if not glance:
         glance.append("一切正常")
     sections.append(("一眼看完", glance))
@@ -74,10 +76,27 @@ def render(data: dict, cfg: dict) -> dict:
         sections.append(("AI 额度", [f"今日：{field(quota.get('pill_summary', '未知'))}{est}"]))
 
     if verifications:
-        items = [
-            f"{path_field(v.get('package', ''))} · {field(v.get('verdict', '未知'))}"
-            for v in verifications
-        ]
+        items = []
+        for v in verifications:
+            label = v.get("verdict_label", v.get("verdict", "未知"))
+            summ = v.get("summary", {})
+            bits = []
+            if summ.get("l2"):
+                bits.append(f"哈希 {summ['l2']}")
+            if summ.get("l3"):
+                bits.append(f"门禁 {summ['l3']}")
+            if summ.get("l4"):
+                bits.append(f"源码 {summ['l4']}")
+            if summ.get("l5"):
+                bits.append(f"提交 {summ['l5']}")
+            diffs = v.get("differences") or []
+            if diffs:
+                bits.append(f"差异 {len(diffs)} 项")
+            detail = " · ".join(bits)
+            line = f"{path_field(v.get('package', ''))} · {field(label)}"
+            if detail:
+                line += f" · {detail}"
+            items.append(line)
         sections.append(("验包", items))
 
     if archivable:

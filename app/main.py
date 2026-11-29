@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from app.core import config, db, logging_setup, paths, secrets
 
@@ -18,6 +19,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="干跑：生成预览，不发信不写正式状态")
     parser.add_argument("--now", action="store_true", help="立即生成今日日报（不等调度）")
     parser.add_argument("--report-date", help="指定报告日期 YYYY-MM-DD（补跑）")
+    parser.add_argument("--verify", metavar="ZIP_OR_DIR", help="验收交付包（.zip 或含 .zip 的目录），只读流式")
+    parser.add_argument("--profile", default="promise_style", help="验包模板名（默认 promise_style）")
     return parser
 
 
@@ -93,6 +96,44 @@ def main(argv: list[str] | None = None) -> int:
             f"md={result['md_path']} mail_sent={result['mail']['sent']}"
         )
         return 0
+
+    if args.verify:
+        from app.assistant import verifier
+
+        data_dir = paths.ensure_data_dir()
+        cfg = _load(data_dir)
+        logging_setup.setup_logging(data_dir)
+        target = Path(args.verify)
+        if target.is_dir():
+            packages = sorted(target.glob("*.zip"))
+        elif target.is_file():
+            packages = [target]
+        else:
+            print(f"[verify] FAIL: 路径不存在 {target}")
+            return 1
+        if not packages:
+            print("[verify] 无 .zip 交付包可验")
+            return 0
+        conn = db.init_db(paths.db_path(data_dir))
+        worst = 0
+        try:
+            for pkg in packages:
+                res = verifier.verify_package(
+                    pkg, cfg, profile_name=args.profile, data_dir=data_dir, conn=conn
+                )
+                print(f"[verify] {res['package']} · {res['verdict_label']}（{res['verdict']}） level={res['level_reached']}")
+                if res["summary"]:
+                    print("[verify]   " + " · ".join(f"{k.upper()} {v}" for k, v in res["summary"].items()))
+                for d in res["differences"][:5]:
+                    print(f"[verify]   差异 L{d['level']} {d['kind']} {d['file']}")
+                for reason in res["downgrade_reasons"][:3]:
+                    print(f"[verify]   降级：{reason}")
+                print(f"[verify]   注：{res['disclaimer']}")
+                print(f"[verify]   账本：{res.get('ledger_path')}")
+                worst = max(worst, {"trusted": 0, "partial": 0, "mismatch": 1, "undetermined": 2}[res["verdict"]])
+        finally:
+            conn.close()
+        return worst
 
     _build_parser().print_help()
     return 0

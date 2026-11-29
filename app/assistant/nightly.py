@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from app.assistant import health, mailer, notify, report
+from app.assistant import health, mailer, notify, report, verifier
 from app.assistant.collectors import fs_collector, promise_collector, usage_collector
 from app.core import backup, db, logging_setup, paths, secrets
 from app.core.db import write_tx
@@ -21,17 +21,18 @@ def business_window(report_date: str, cfg: dict) -> tuple[datetime, datetime]:
     return end - timedelta(days=1), end
 
 
-def _collect(cfg: dict, conn, start_dt: datetime, end_dt: datetime) -> dict:
+def _collect(cfg: dict, conn, start_dt: datetime, end_dt: datetime, data_dir: Path) -> dict:
     promise_data = promise_collector.collect_promise(cfg)
     fs_data = fs_collector.scan(cfg, start_dt.timestamp(), end_dt.timestamp())
     usage_data = usage_collector.summarize(conn, start_dt, end_dt)
+    verifications = verifier.discover_and_verify(cfg, conn, data_dir)
     return {
         "promise_online": promise_data["online"],
         "pending_cards": promise_data["pending_cards"],
         "quota": promise_data["quota"],
         "fs": fs_data,
         "usage": usage_data,
-        "verifications": [],
+        "verifications": verifications,
         "archivable": [],
         "commitments": [],
         "tomorrow": [],
@@ -117,7 +118,7 @@ def run_nightly(
 
     try:
         if dry_run:
-            data = _collect(cfg, conn, start_dt, end_dt)
+            data = _collect(cfg, conn, start_dt, end_dt, data_dir)
             data["report_date"] = report_date
             rendered = report.render(data, cfg)
             preview = reports_dir / f"{report_date}_preview.md"
@@ -132,7 +133,7 @@ def run_nightly(
             health.finish_run(conn, run_id, "skipped", duration_ms=int((time.monotonic() - t0) * 1000), now=now_dt)
             return {"skipped": True, "report_date": report_date, "reason": "already_done_or_leased"}
 
-        data = _collect(cfg, conn, start_dt, end_dt)
+        data = _collect(cfg, conn, start_dt, end_dt, data_dir)
         data["report_date"] = report_date
         rendered = report.render(data, cfg)
         md_path = reports_dir / f"{report_date}.md"

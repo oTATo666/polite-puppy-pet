@@ -1,0 +1,21 @@
+{
+  "profile_id": "promise_style",
+  "display_name": "诺言交付包验收模板",
+  "evidence_file": "evidence.json",
+  "sha256sums_file": "SHA256SUMS.txt",
+  "report_glob": "*acceptance_report*.json",
+  "inner_source_default": "dev_src.zip",
+  "fields": {
+    "report_hashes": "files_sha256",
+    "report_commit": "git_commit_hash",
+    "report_gate_count": "gate_count",
+    "overall_passed": "overall_passed",
+    "gates": "gates",
+    "gate_passed": "passed",
+    "checked_files": "checked_files_sha256",
+    "inner_package": "inner_source_package",
+    "commit_hash": "git.commit_hash",
+    "working_tree_clean": "git.working_tree_clean",
+    "timestamps": "timestamps"
+  }
+}
