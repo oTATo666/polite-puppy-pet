@@ -1,0 +1,13 @@
+{
+  "frozen_files": [
+    {
+      "path": "puppy_agent/core/safety.py",
+      "sha256": "f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa152e41",
+      "size_bytes": 13838,
+      "origin": "E:/Qoder CN/p6_build/polite_puppy_v29_p6_dev_src/01_程序/puppy_agent/core/safety.py",
+      "verified_against": "03_校验/MANIFEST.json",
+      "frozen_date": "2026-11-29",
+      "rule": "冻结不改；任何修改必须先经工单批准并更新本清单"
+    }
+  ]
+}

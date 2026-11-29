@@ -1,0 +1,5 @@
+# 其余文本文件统一 LF，避免 autocrlf 漂移
+* text=auto eol=lf
+# 冻结/校验文件必须字节级不变（SHA-256 门禁），禁止任何行尾转换（后置规则优先）
+puppy_agent/core/safety.py -text
+*.sql -text
