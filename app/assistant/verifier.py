@@ -156,19 +156,29 @@ def _diff(result: dict, level: int, kind: str, file: str = "", expected: Any = "
     )
 
 
-def _actual_sha(zf: zipfile.ZipFile, names: set, name: str, deadline: float) -> str | None:
-    if name not in names:
+def _norm_path(name: Any) -> str:
+    """归一化清单/成员路径：反斜杠→正斜杠、去 leading ./，避免 Windows 清单误报缺失。"""
+    norm = str(name).replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _actual_sha(zf: zipfile.ZipFile, name_index: dict, name: str, deadline: float) -> str | None:
+    actual = name_index.get(_norm_path(name))
+    if actual is None:
         return None
-    return _stream_sha(zf, zf.getinfo(name), deadline)
+    return _stream_sha(zf, zf.getinfo(actual), deadline)
 
 
-def _level_sha256sums(zf, names, profile, limits, deadline, result) -> bool:
+def _level_sha256sums(zf, name_index, profile, limits, deadline, result) -> bool:
     """L1：SHA256SUMS.txt 逐文件重算。返回是否执行（清单存在）。"""
     sums_name = profile.get("sha256sums_file", "SHA256SUMS.txt")
-    if sums_name not in names:
+    sums_actual = name_index.get(_norm_path(sums_name))
+    if sums_actual is None:
         result["downgrade_reasons"].append(f"无 {sums_name}，L1 降级")
         return False
-    raw = _read_bytes(zf, zf.getinfo(sums_name), deadline).decode("utf-8", "replace")
+    raw = _read_bytes(zf, zf.getinfo(sums_actual), deadline).decode("utf-8", "replace")
     matched = total = 0
     for line in raw.splitlines():
         line = line.strip()
@@ -179,7 +189,7 @@ def _level_sha256sums(zf, names, profile, limits, deadline, result) -> bool:
             continue
         declared, rel = parts[0].lower(), parts[1].lstrip("*").strip()
         total += 1
-        actual = _actual_sha(zf, names, rel, deadline)
+        actual = _actual_sha(zf, name_index, rel, deadline)
         if actual is None:
             _diff(result, 1, "missing_in_package", rel, declared, "<缺失>")
         elif actual != declared:
@@ -191,17 +201,17 @@ def _level_sha256sums(zf, names, profile, limits, deadline, result) -> bool:
     return True
 
 
-def _find_report(zf, names, profile) -> str | None:
+def _find_report(zf, name_index, profile) -> str | None:
     pattern = profile.get("report_glob", "*acceptance_report*.json")
-    for name in sorted(names):
-        if fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(Path(name).name, pattern):
-            return name
+    for norm, actual in sorted(name_index.items()):
+        if fnmatch.fnmatch(norm, pattern) or fnmatch.fnmatch(Path(norm).name, pattern):
+            return actual
     return None
 
 
-def _level_report(zf, names, profile, deadline, result) -> dict | None:
+def _level_report(zf, name_index, profile, deadline, result) -> dict | None:
     """L2：验收报告哈希表比对。返回报告 dict（供 L3/L5 交叉核对）。"""
-    report_name = _find_report(zf, names, profile)
+    report_name = _find_report(zf, name_index, profile)
     if report_name is None:
         result["downgrade_reasons"].append("无验收报告，L2 降级")
         return None
@@ -215,7 +225,7 @@ def _level_report(zf, names, profile, deadline, result) -> dict | None:
     if isinstance(hashes, dict):
         for rel, declared in hashes.items():
             total += 1
-            actual = _actual_sha(zf, names, rel, deadline)
+            actual = _actual_sha(zf, name_index, rel, deadline)
             declared = str(declared).lower()
             if actual is None:
                 _diff(result, 2, "missing_in_package", rel, declared, "<缺失>")
@@ -254,7 +264,7 @@ def _level_gates(evidence, report, profile, result) -> None:
     result["level_reached"] = max(result["level_reached"], 3)
 
 
-def _level_inner(zf, names, evidence, profile, limits, deadline, result) -> None:
+def _level_inner(zf, name_index, evidence, profile, limits, deadline, result) -> None:
     """L4：checked_files_sha256 对内层源码包逐文件重算（最强证据）。"""
     fields = profile.get("fields", {})
     checked = _dget(evidence, fields.get("checked_files", "checked_files_sha256"), {})
@@ -263,28 +273,30 @@ def _level_inner(zf, names, evidence, profile, limits, deadline, result) -> None
         return
     inner_name = _dget(evidence, fields.get("inner_package", "inner_source_package")) \
         or profile.get("inner_source_default", "dev_src.zip")
-    if inner_name not in names:
+    inner_actual = name_index.get(_norm_path(inner_name))
+    if inner_actual is None:
         result["downgrade_reasons"].append(f"内层源码包 {inner_name} 缺失，L4 降级")
         return
     if limits["max_depth"] < 2:
         result["downgrade_reasons"].append("嵌套深度上限不足，L4 降级")
         return
-    inner_bytes = _read_bytes(zf, zf.getinfo(inner_name), deadline)
+    inner_bytes = _read_bytes(zf, zf.getinfo(inner_actual), deadline)
     try:
         inner_zf = zipfile.ZipFile(io.BytesIO(inner_bytes))
     except zipfile.BadZipFile as exc:
         raise VerifyError(f"内层源码包损坏: {type(exc).__name__}") from exc
     with inner_zf:
         inner_infos = _safety_scan(inner_zf, limits, deadline)
-        inner_names = {i.filename for i in inner_infos if not i.is_dir()}
+        inner_index = {_norm_path(i.filename): i.filename for i in inner_infos if not i.is_dir()}
         matched = total = 0
         for rel, declared in checked.items():
             total += 1
             declared = str(declared).lower()
-            if rel not in inner_names:
+            inner_file = inner_index.get(_norm_path(rel))
+            if inner_file is None:
                 _diff(result, 4, "missing_in_inner_source", rel, declared, "<缺失>")
                 continue
-            actual = _stream_sha(inner_zf, inner_zf.getinfo(rel), deadline)
+            actual = _stream_sha(inner_zf, inner_zf.getinfo(inner_file), deadline)
             if actual != declared:
                 _diff(result, 4, "inner_source_hash_mismatch", rel, declared, actual)
             else:
@@ -392,22 +404,23 @@ def verify_package(
         result["package_sha256"] = _file_sha256(path, deadline)
         with zipfile.ZipFile(path) as zf:
             infos = _safety_scan(zf, limits, deadline)
-            names = {i.filename for i in infos if not i.is_dir()}
+            name_index = {_norm_path(i.filename): i.filename for i in infos if not i.is_dir()}
 
-            _level_sha256sums(zf, names, profile, limits, deadline, result)
-            report = _level_report(zf, names, profile, deadline, result)
+            _level_sha256sums(zf, name_index, profile, limits, deadline, result)
+            report = _level_report(zf, name_index, profile, deadline, result)
 
             evidence_name = profile.get("evidence_file", "evidence.json")
-            if evidence_name not in names:
+            evidence_actual = name_index.get(_norm_path(evidence_name))
+            if evidence_actual is None:
                 result["downgrade_reasons"].append(f"无 {evidence_name}，一律无法判定")
             else:
-                ev_raw = _read_bytes(zf, zf.getinfo(evidence_name), deadline)
+                ev_raw = _read_bytes(zf, zf.getinfo(evidence_actual), deadline)
                 result["evidence_sha256"] = hashlib.sha256(ev_raw).hexdigest()
                 evidence = json.loads(ev_raw.decode("utf-8"))
                 if not isinstance(evidence, dict):
                     raise VerifyError("evidence.json 顶层必须是 JSON 对象")
                 _level_gates(evidence, report, profile, result)
-                _level_inner(zf, names, evidence, profile, limits, deadline, result)
+                _level_inner(zf, name_index, evidence, profile, limits, deadline, result)
                 _level_git(evidence, report, profile, result)
                 _level_timestamps(evidence, profile, result)
 

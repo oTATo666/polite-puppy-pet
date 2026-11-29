@@ -131,6 +131,24 @@ def test_trusted_full_package(cfg, data_dir, tmp_path):
         conn.close()
 
 
+# ---------------- 清单路径归一化：反斜杠 / ./ 前缀不误报 ----------------
+
+def test_manifest_path_normalization(cfg, data_dir, tmp_path):
+    bs = chr(92)
+    outer = {**PAYLOAD, "dev_src.zip": _inner_zip(INNER_FILES)}
+    sums = {n.replace("/", bs): _sha(b) for n, b in outer.items()}
+    checked = {
+        "./src" + bs + "a.py": _sha(INNER_FILES["src/a.py"]),
+        "src/b.py": _sha(INNER_FILES["src/b.py"]),
+        "src/c.py": _sha(INNER_FILES["src/c.py"]),
+    }
+    pkg = assemble(tmp_path / "bs.zip", sums=sums, report_hashes=sums, checked=checked)
+    res = verifier.verify_package(pkg, cfg, data_dir=data_dir)
+    assert res["verdict"] == "trusted", res["differences"]
+    assert res["summary"]["l1"] == "3/3"
+    assert res["summary"]["l4"] == "3/3"
+
+
 # ---------------- 坏样本 ② 改包内 1 字节判 mismatch ----------------
 
 def test_one_byte_change_mismatch(cfg, data_dir, tmp_path):
