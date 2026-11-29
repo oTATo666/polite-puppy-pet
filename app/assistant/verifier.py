@@ -250,12 +250,15 @@ _HEX40 = re.compile(r"\b[0-9a-fA-F]{40}\b")
 _NUMISH = re.compile(r"^[\d,\.]+$")
 
 
-def _parse_md_report(text: str, name_index: dict, bases: list[str]) -> dict:
-    """解析 Markdown 验收报告：交付级哈希表（仅取能在包内解析到的产物行）+ 门禁条数 + 提交号。
+def _parse_md_report(text: str, name_index: dict, bases: list[str], checked: dict) -> dict:
+    """解析 Markdown 验收报告：交付级哈希表 + 缺失产物 + 门禁条数 + 提交号。
 
-    应用内部锁定文件行（如 tools/...）在交付根级解析不到，自然排除，归 L4 内层校验。
+    应用内部锁定文件行（在 checked_files_sha256 中，归 L4）排除出 L2；交付级产物行
+    若在包内解析不到且不在 checked_files 中，记为缺失，防止删产物时静默漏检。
     """
+    checked_set = {_norm_path(k) for k in checked} if isinstance(checked, dict) else set()
     files: dict[str, str] = {}
+    missing: dict[str, str] = {}
     gate_count = 0
     for line in text.splitlines():
         if "|" not in line:
@@ -274,17 +277,23 @@ def _parse_md_report(text: str, name_index: dict, bases: list[str]) -> dict:
             if c != hashes[0] and not _NUMISH.match(c)
             and ("/" in c or "\\" in c or re.search(r"\.\w+$", c))
         ]
-        if paths and _resolve(name_index, paths[0], bases) is not None:
-            files[paths[0]] = declared
+        if not paths:
+            continue
+        rel = paths[0]
+        if _resolve(name_index, rel, bases) is not None:
+            files[rel] = declared
+        elif _norm_path(rel) not in checked_set:
+            missing[rel] = declared
     commit = _HEX40.search(text)
     return {
         "files_sha256": files,
+        "missing": missing,
         "gate_count": gate_count,
         "git_commit_hash": commit.group(0) if commit else None,
     }
 
 
-def _level_report(zf, name_index, profile, deadline, result) -> dict | None:
+def _level_report(zf, name_index, profile, deadline, result, checked) -> dict | None:
     """L2：验收报告哈希表比对（JSON 或 Markdown）。返回报告 dict（供 L3/L5 交叉核对）。"""
     report_name = _find_report(zf, name_index, profile)
     if report_name is None:
@@ -292,6 +301,7 @@ def _level_report(zf, name_index, profile, deadline, result) -> dict | None:
         return None
     bases = _bases(name_index)
     fields = profile.get("fields", {})
+    missing: dict = {}
     if report_name.lower().endswith(".json"):
         report = _read_json(zf, report_name, deadline)
         if not isinstance(report, dict):
@@ -300,8 +310,9 @@ def _level_report(zf, name_index, profile, deadline, result) -> dict | None:
         hashes = _dget(report, fields.get("report_hashes", "files_sha256"), {})
     else:
         text = _read_bytes(zf, zf.getinfo(report_name), deadline).decode("utf-8", "replace")
-        report = _parse_md_report(text, name_index, bases)
+        report = _parse_md_report(text, name_index, bases, checked)
         hashes = report["files_sha256"]
+        missing = report["missing"]
     matched = total = 0
     if isinstance(hashes, dict):
         for rel, declared in hashes.items():
@@ -314,6 +325,9 @@ def _level_report(zf, name_index, profile, deadline, result) -> dict | None:
                 _diff(result, 2, "report_hash_mismatch", rel, declared, actual)
             else:
                 matched += 1
+    for rel, declared in missing.items():
+        total += 1
+        _diff(result, 2, "missing_in_package", rel, str(declared).lower(), "<缺失>")
     result["summary"]["l2"] = f"{matched}/{total}"
     result["level_reached"] = max(result["level_reached"], 2)
     return report
@@ -499,10 +513,12 @@ def verify_package(
             name_index = {_norm_path(i.filename): i.filename for i in infos if not i.is_dir()}
 
             _level_sha256sums(zf, name_index, profile, limits, deadline, result)
-            report = _level_report(zf, name_index, profile, deadline, result)
 
+            fields = profile.get("fields", {})
             evidence_name = profile.get("evidence_file", "evidence.json")
             evidence_actual = _find_shallowest(name_index, evidence_name)
+            evidence = None
+            checked: dict = {}
             if evidence_actual is None:
                 result["downgrade_reasons"].append(f"无 {evidence_name}，一律无法判定")
             else:
@@ -511,6 +527,11 @@ def verify_package(
                 evidence = json.loads(ev_raw.decode("utf-8"))
                 if not isinstance(evidence, dict):
                     raise VerifyError("evidence.json 顶层必须是 JSON 对象")
+                checked = _dget(evidence, fields.get("checked_files", "checked_files_sha256"), {}) or {}
+
+            report = _level_report(zf, name_index, profile, deadline, result, checked)
+
+            if evidence is not None:
                 _level_gates(evidence, report, profile, result)
                 _level_inner(zf, name_index, evidence, profile, limits, deadline, result)
                 _level_git(evidence, report, profile, result)

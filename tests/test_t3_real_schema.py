@@ -50,6 +50,9 @@ def assemble_real(
     decoy_sums=False,
     inner_zip_name="promise_v1.5_dev_src.zip",
     commit=COMMIT,
+    tamper_outer=False,
+    extra_md_only=False,
+    drop_rel="",
 ) -> Path:
     inner_files = dict(INNER_FILES if inner_files is None else inner_files)
     if checked is None:
@@ -91,6 +94,10 @@ def assemble_real(
         (exe_rel, app_exe), (dev_rel, inner_bytes), (ps1_rel, ps1),
         (sums_rel, sums_bytes), (readme_rel, readme), (ev_rel, ev_bytes),
     ]
+    lnk_rel = "04_快捷方式与校验/shortcut.lnk"
+    lnk_bytes = b"FAKE-LNK-SHORTCUT\x00"
+    if extra_md_only:
+        deliv.append((lnk_rel, lnk_bytes))
     deliv_hashes = {rel: _sha(data) for rel, data in deliv}
     if md_hash_tamper:
         deliv_hashes[exe_rel] = "0" * 64
@@ -126,19 +133,23 @@ def assemble_real(
     md_bytes = "\n".join(lines).encode("utf-8")
 
     outer = {
-        TOP + exe_rel: app_exe,
+        TOP + exe_rel: app_exe + (b"TAMPER" if tamper_outer else b""),
         TOP + dev_rel: inner_bytes,
         TOP + ps1_rel: ps1,
         TOP + readme_rel: readme,
         TOP + sums_rel: sums_bytes,
         TOP + md_rel: md_bytes,
     }
+    if extra_md_only:
+        outer[TOP + lnk_rel] = lnk_bytes
     if with_evidence:
         outer[TOP + ev_rel] = ev_bytes
     if decoy_sums:
         outer[TOP + "01_可直接双击运行/App/assets/SHA256SUMS.txt"] = (
             f"{_sha(b'gif')}  logo.gif\n".encode("utf-8")
         )
+    if drop_rel:
+        outer.pop(TOP + drop_rel, None)
     path.write_bytes(_zip_bytes(outer))
     return path
 
@@ -229,3 +240,42 @@ def test_real_schema_no_evidence_undetermined(cfg, data_dir, tmp_path):
     res = verifier.verify_package(pkg, cfg, data_dir=data_dir)
     assert res["verdict"] == "undetermined"
     assert res["verdict"] != "trusted"
+
+
+def test_real_schema_outer_byte_tamper_mismatch(cfg, data_dir, tmp_path):
+    pkg = assemble_real(tmp_path / "outertamper.zip", tamper_outer=True)
+    res = verifier.verify_package(pkg, cfg, data_dir=data_dir)
+    assert res["verdict"] == "mismatch"
+    assert any(d["level"] == 1 and d["kind"] == "hash_mismatch" for d in res["differences"])
+    assert any(d["level"] == 2 and d["kind"] == "report_hash_mismatch" for d in res["differences"])
+
+
+def test_real_schema_md_only_deliverable_present_trusted(cfg, data_dir, tmp_path):
+    pkg = assemble_real(tmp_path / "lnk.zip", extra_md_only=True)
+    res = verifier.verify_package(pkg, cfg, data_dir=data_dir)
+    assert res["verdict"] == "trusted", res["differences"]
+    assert res["summary"]["l2"] == "7/7"
+    assert res["summary"]["l1"] == "4/4"
+
+
+def test_real_schema_missing_md_only_deliverable_flags_l2(cfg, data_dir, tmp_path):
+    # O7：仅出现在 Markdown 报告（不在 SHA256SUMS）的交付产物被删除，L2 必须报缺失而非静默缩小分母
+    pkg = assemble_real(
+        tmp_path / "droplnk.zip", extra_md_only=True, drop_rel="04_快捷方式与校验/shortcut.lnk"
+    )
+    res = verifier.verify_package(pkg, cfg, data_dir=data_dir)
+    assert res["verdict"] == "mismatch"
+    assert res["summary"]["l1"] == "4/4", "SHA256SUMS 未列该产物，L1 不受影响"
+    assert res["summary"]["l2"] == "6/7"
+    assert any(
+        d["level"] == 2 and d["kind"] == "missing_in_package" and d["file"] == "04_快捷方式与校验/shortcut.lnk"
+        for d in res["differences"]
+    )
+
+
+def test_real_schema_missing_sums_deliverable_flags_l1_and_l2(cfg, data_dir, tmp_path):
+    pkg = assemble_real(tmp_path / "dropexe.zip", drop_rel="01_可直接双击运行/App/app.exe")
+    res = verifier.verify_package(pkg, cfg, data_dir=data_dir)
+    assert res["verdict"] == "mismatch"
+    assert any(d["level"] == 1 and d["kind"] == "missing_in_package" for d in res["differences"])
+    assert any(d["level"] == 2 and d["kind"] == "missing_in_package" for d in res["differences"])
