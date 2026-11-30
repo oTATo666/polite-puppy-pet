@@ -1,0 +1,30 @@
+{
+  "package": "E:/polite_puppy_v29_p5.zip",
+  "package_path": "E:\\polite_puppy_v29_p5.zip",
+  "package_sha256": "ea571aaabc28dc314ceda260eceb9c6e642f32d37aaa216888d606f7f81f32fe",
+  "profile_id": "promise_style",
+  "verdict": "undetermined",
+  "verdict_label": "无法判定",
+  "level_reached": 1,
+  "differences": [
+    {
+      "level": 1,
+      "kind": "hash_mismatch",
+      "file": "礼貌小狗_v2.9.lnk",
+      "expected": "655e5b29d957476373b06c5f87296009a815fb135286d022b635eebd10bb0fb8",
+      "actual": "60cdefd7964d9688cc90a30400958ce57cd24439353dd444cf3454af050da2d0"
+    }
+  ],
+  "warnings": [],
+  "downgrade_reasons": [
+    "无 evidence.json，一律无法判定",
+    "无验收报告，L2 降级"
+  ],
+  "summary": {
+    "l1": "4/5"
+  },
+  "evidence_sha256": null,
+  "disclaimer": "哈希吻合只证明文件与报告一致，不证明门禁设计有效，也不证明代码正确。",
+  "verified_at": "2026-11-30T15:53:16",
+  "id": 3
+}

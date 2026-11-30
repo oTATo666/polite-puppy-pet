@@ -1,0 +1,21 @@
+{
+  "package": "E:/polite_puppy_v29_p6_dev_src.zip",
+  "package_path": "E:\\polite_puppy_v29_p6_dev_src.zip",
+  "package_sha256": "e559aae0dc7659b35251d46b01281cf3c18795f22d0b93d46600f4bfc3a126f8",
+  "profile_id": "promise_style",
+  "verdict": "undetermined",
+  "verdict_label": "无法判定",
+  "level_reached": 0,
+  "differences": [],
+  "warnings": [],
+  "downgrade_reasons": [
+    "无 SHA256SUMS.txt，L1 降级",
+    "无 evidence.json，一律无法判定",
+    "无验收报告，L2 降级"
+  ],
+  "summary": {},
+  "evidence_sha256": null,
+  "disclaimer": "哈希吻合只证明文件与报告一致，不证明门禁设计有效，也不证明代码正确。",
+  "verified_at": "2026-11-30T15:53:11",
+  "id": 1
+}

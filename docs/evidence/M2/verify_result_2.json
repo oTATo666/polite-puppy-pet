@@ -1,0 +1,21 @@
+{
+  "package": "E:/promise-hybrid-lite_測試包_用完可刪.zip",
+  "package_path": "E:\\promise-hybrid-lite_測試包_用完可刪.zip",
+  "package_sha256": "1df82af8f18bad2c34fc0c9d5dfb711aba614a133840a5c222efb986aa8bd4f3",
+  "profile_id": "promise_style",
+  "verdict": "undetermined",
+  "verdict_label": "无法判定",
+  "level_reached": 0,
+  "differences": [],
+  "warnings": [],
+  "downgrade_reasons": [
+    "无 SHA256SUMS.txt，L1 降级",
+    "无 evidence.json，一律无法判定",
+    "无验收报告，L2 降级"
+  ],
+  "summary": {},
+  "evidence_sha256": null,
+  "disclaimer": "哈希吻合只证明文件与报告一致，不证明门禁设计有效，也不证明代码正确。",
+  "verified_at": "2026-11-30T15:53:11",
+  "id": 2
+}
