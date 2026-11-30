@@ -1,7 +1,7 @@
 """M4 内核第四/五块：归档候选判定（§6 规则）与账本落库（含路径脱敏）。"""
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -113,6 +113,7 @@ def test_tail2_keeps_only_last_two_segments():
     assert store.tail2("/x/y") == "x/y"
     assert store.tail2("//x/y") == "x/y"
     assert store.tail2("//x/y/z") == "y/z"
+    assert store.tail2(PurePosixPath("//x/y")) == "x/y"
     assert store.tail2("single") == "single"
 
 

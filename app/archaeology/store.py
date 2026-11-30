@@ -20,7 +20,8 @@ VALID_STATUS = ("planned", "moved", "rolled_back", "restored", "failed")
 def tail2(path: Path | str) -> str:
     """只保留最后两级路径，用于账本展示（避免落全路径）。"""
     raw = str(path)
-    use_windows = isinstance(path, Path) or "\\" in raw or raw.startswith("//?/") or (len(raw) > 1 and raw[1] == ":")
+    posix_path = isinstance(path, PurePosixPath) and not isinstance(path, PureWindowsPath)
+    use_windows = not posix_path and (isinstance(path, Path) or "\\" in raw or raw.startswith("//?/") or (len(raw) > 1 and raw[1] == ":"))
     parsed = PureWindowsPath(raw) if use_windows else PurePosixPath(raw)
     parts = [part for part in parsed.parts if part and part != parsed.anchor]
     return "/".join(parts[-2:]) if len(parts) >= 2 else (parts[0] if parts else "")

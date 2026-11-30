@@ -96,6 +96,35 @@ def test_stage_rejects_nested_pair(tmp_path):
         tx.stage(parent / "inner.txt", tmp_path / "arch" / "inner.txt")
 
 
+def test_stage_rejects_nested_targets(tmp_path):
+    src_a = tmp_path / "a.txt"
+    src_b = tmp_path / "b.txt"
+    _mk(src_a, "A")
+    _mk(src_b, "B")
+    tx = ledger.ArchiveTransaction()
+    tx.stage(src_a, tmp_path / "arch" / "proj")
+    with pytest.raises(ledger.ArchiveError, match="目标存在父子关系"):
+        tx.stage(src_b, tmp_path / "arch" / "proj" / "sub" / "b.txt")
+
+
+def test_stage_rejects_destination_inside_source(tmp_path):
+    src = tmp_path / "proj"
+    _mk(src / "a.txt", "A")
+    tx = ledger.ArchiveTransaction()
+    with pytest.raises(ledger.ArchiveError, match="父子关系"):
+        tx.stage(src, src / "archive")
+
+
+def test_stage_rejects_symlinks(tmp_path, monkeypatch):
+    src = tmp_path / "linked"
+    _mk(src, "A")
+    original_is_symlink = Path.is_symlink
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self == src or original_is_symlink(self))
+    tx = ledger.ArchiveTransaction()
+    with pytest.raises(ledger.ArchiveError, match="符号链接"):
+        tx.stage(src, tmp_path / "arch" / "linked")
+
+
 def test_stage_rejects_duplicate_target(tmp_path):
     src_a = tmp_path / "dir_a" / "polite_puppy_v29.zip"
     src_b = tmp_path / "dir_b" / "polite_puppy_v29.zip"
@@ -164,151 +193,21 @@ def test_cross_volume_blocked_by_default(tmp_path, monkeypatch):
         tx.stage(a, tmp_path / "arch" / "a.txt")
 
 
-def test_cross_volume_allowed_when_explicit(tmp_path, monkeypatch):
-    a = tmp_path / "a.txt"
-    _mk(a)
-    monkeypatch.setattr(ledger, "same_volume", lambda s, d: False)
-    tx = ledger.ArchiveTransaction(allow_cross_volume=True)
-    tx.stage(a, tmp_path / "arch" / "a.txt")
-    assert len(tx.commit()) == 1
-
-
-def test_cross_volume_file_move_does_not_use_source_path_rename(tmp_path, monkeypatch):
-    a = tmp_path / "a.txt"
-    _mk(a, "A")
-    monkeypatch.setattr(ledger, "same_volume", lambda s, d: False)
-    original_rename = Path.rename
-
-    def fail_source_rename(self, target):
-        if self == a:
-            raise OSError("source Path.rename must not be used for cross-volume files")
-        return original_rename(self, target)
-
-    monkeypatch.setattr(Path, "rename", fail_source_rename)
-    tx = ledger.ArchiveTransaction(allow_cross_volume=True)
-    tx.stage(a, tmp_path / "arch" / "a.txt")
-    tx.commit()
-    assert (tmp_path / "arch" / "a.txt").read_text(encoding="utf-8") == "A"
-    ledger.ArchiveTransaction.restore(tx.entries)
-    assert a.read_text(encoding="utf-8") == "A"
-
-
-def test_cross_volume_partial_copy_is_cleaned_before_rollback(tmp_path, monkeypatch):
-    a = tmp_path / "a.txt"
-    b = tmp_path / "b.txt"
-    _mk(a, "A")
-    _mk(b, "B")
-    monkeypatch.setattr(ledger, "same_volume", lambda s, d: False)
-    original_copy = ledger.shutil.copy2
-
-    def flaky_copy(src, dst):
-        if Path(src) == b:
-            Path(dst).parent.mkdir(parents=True, exist_ok=True)
-            Path(dst).write_bytes(b"partial")
-            raise OSError("simulated copy failure")
-        return original_copy(src, dst)
-
-    monkeypatch.setattr(ledger.shutil, "copy2", flaky_copy)
-    tx = ledger.ArchiveTransaction(allow_cross_volume=True)
-    tx.stage(a, tmp_path / "arch" / "a.txt")
-    tx.stage(b, tmp_path / "arch" / "b.txt")
-    with pytest.raises(ledger.ArchiveError, match="已回滚"):
-        tx.commit()
-    assert a.read_text(encoding="utf-8") == "A"
-    assert b.read_text(encoding="utf-8") == "B"
-    assert not (tmp_path / "arch" / "a.txt").exists()
-    assert not (tmp_path / "arch" / "b.txt").exists()
-    assert tx.verify_restored() is True
-
-
-def test_cross_volume_rollback_failure_is_reported(tmp_path, monkeypatch):
-    a = tmp_path / "a.txt"
-    b = tmp_path / "b.txt"
-    _mk(a, "A")
-    _mk(b, "B")
-    monkeypatch.setattr(ledger, "same_volume", lambda s, d: False)
-    original_copy = ledger.shutil.copy2
-
-    def flaky_copy(src, dst):
-        src_path, dst_path = Path(src), Path(dst)
-        if src_path == b:
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            dst_path.write_bytes(b"partial")
-            raise OSError("simulated copy failure")
-        if src_path == tmp_path / "arch" / "a.txt":
-            raise OSError("simulated rollback failure")
-        return original_copy(src, dst)
-
-    monkeypatch.setattr(ledger.shutil, "copy2", flaky_copy)
-    tx = ledger.ArchiveTransaction(allow_cross_volume=True)
-    tx.stage(a, tmp_path / "arch" / "a.txt")
-    tx.stage(b, tmp_path / "arch" / "b.txt")
-    with pytest.raises(ledger.ArchiveError, match="回滚异常"):
-        tx.commit()
-    assert not (tmp_path / "arch" / "b.txt").exists(), "半拷贝目标必须清理"
-
-
-def test_cross_volume_external_target_is_not_deleted(tmp_path, monkeypatch):
-    src = tmp_path / "a.txt"
-    dst = tmp_path / "arch" / "a.txt"
-    _mk(src, "source")
-    monkeypatch.setattr(ledger, "same_volume", lambda s, d: False)
-    original_rename = Path.rename
-
-    def race_rename(self, target):
-        if target == dst and not dst.exists():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text("external", encoding="utf-8")
-        return original_rename(self, target)
-
-    monkeypatch.setattr(Path, "rename", race_rename)
-    tx = ledger.ArchiveTransaction(allow_cross_volume=True)
-    tx.stage(src, dst)
-    with pytest.raises(ledger.ArchiveError):
-        tx.commit()
-    assert src.read_text(encoding="utf-8") == "source"
-    assert dst.read_text(encoding="utf-8") == "external"
-    assert not list(dst.parent.glob(".a.txt.ppn-tmp-*"))
-
-
-def test_cross_volume_source_cleanup_failure_keeps_complete_destination(tmp_path, monkeypatch):
-    src = tmp_path / "proj"
-    dst = tmp_path / "arch" / "proj"
-    _mk(src / "data.txt", "complete")
-    monkeypatch.setattr(ledger, "same_volume", lambda s, d: False)
-    original_rmtree = ledger.shutil.rmtree
-
-    def fail_source_cleanup(path, *args, **kwargs):
-        if Path(path) == src:
-            raise OSError("simulated source cleanup failure")
-        return original_rmtree(path, *args, **kwargs)
-
-    monkeypatch.setattr(ledger.shutil, "rmtree", fail_source_cleanup)
-    tx = ledger.ArchiveTransaction(allow_cross_volume=True)
-    tx.stage(src, dst)
-    with pytest.raises(ledger.ArchiveError, match="回滚未完成"):
-        tx.commit()
-    assert (dst / "data.txt").read_text(encoding="utf-8") == "complete"
-    assert (src / "data.txt").exists()
-    assert not list(dst.parent.glob(".proj.ppn-tmp-*"))
-
-
 def test_restore_compensates_already_restored_entries(tmp_path, monkeypatch):
     a = tmp_path / "a.txt"
     b = tmp_path / "b.txt"
     _mk(a, "A")
     _mk(b, "B")
-    monkeypatch.setattr(ledger, "same_volume", lambda s, d: False)
-    tx = ledger.ArchiveTransaction(allow_cross_volume=True)
+    tx = ledger.ArchiveTransaction()
     tx.stage(a, tmp_path / "arch" / "a.txt")
     tx.stage(b, tmp_path / "arch" / "b.txt")
     tx.commit()
     original_move = ledger._move
 
-    def flaky_restore(src, dst):
+    def flaky_restore(src, dst, **kwargs):
         if src == tmp_path / "arch" / "a.txt" and dst == a:
             raise OSError("simulated restore failure")
-        return original_move(src, dst)
+        return original_move(src, dst, **kwargs)
 
     monkeypatch.setattr(ledger, "_move", flaky_restore)
     with pytest.raises(ledger.ArchiveError, match="已补偿"):
@@ -341,14 +240,37 @@ def test_restore_compensation_failure_is_reported(tmp_path, monkeypatch):
     tx.commit()
     original_move = ledger._move
 
-    def fail_restore_and_compensation(src, dst):
+    def fail_restore_and_compensation(src, dst, **kwargs):
         if (src == tmp_path / "arch" / "a.txt" and dst == a) or (src == b and dst == tmp_path / "arch" / "b.txt"):
             raise OSError("simulated restore/compensation failure")
-        return original_move(src, dst)
+        return original_move(src, dst, **kwargs)
 
     monkeypatch.setattr(ledger, "_move", fail_restore_and_compensation)
     with pytest.raises(ledger.ArchiveError, match="补偿异常"):
         ledger.ArchiveTransaction.restore(tx.entries)
+
+
+def test_rollback_uses_reverse_commit_order(tmp_path, monkeypatch):
+    shallow = tmp_path / "shallow.txt"
+    deep = tmp_path / "a" / "b" / "deep.txt"
+    _mk(shallow, "S")
+    _mk(deep, "D")
+    tx = ledger.ArchiveTransaction()
+    tx.stage(shallow, tmp_path / "arch" / "shallow.txt")
+    tx.stage(deep, tmp_path / "arch" / "deep.txt")
+    original_move = ledger._move
+    calls = []
+
+    def record_move(src, dst, **kwargs):
+        calls.append((Path(src), Path(dst)))
+        return original_move(src, dst, **kwargs)
+
+    monkeypatch.setattr(ledger, "_move", record_move)
+    tx.commit()
+    assert [src for src, _ in calls] == [deep, shallow]
+    calls.clear()
+    tx.rollback()
+    assert [src for src, _ in calls] == [tmp_path / "arch" / "shallow.txt", tmp_path / "arch" / "deep.txt"]
 
 
 def test_directory_move_roundtrip(tmp_path):

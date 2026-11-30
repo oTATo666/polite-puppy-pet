@@ -105,6 +105,10 @@ def test_valid_date_suffix_after_v_underscore_is_not_a_minor_version():
     assert info.numbers == (29,)
 
 
+def test_non_date_eight_digit_suffix_remains_semver():
+    assert naming.parse("app_v29_12345678.zip").numbers == (29, 12345678)
+
+
 def test_newest_tie_break_is_deterministic():
     names = ["polite_puppy_v29.exe", "polite_puppy_v29.zip", "polite_puppy_v29_onedir"]
     infos = [naming.parse(name) for name in names]

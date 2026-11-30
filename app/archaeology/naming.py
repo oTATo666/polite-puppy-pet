@@ -81,7 +81,7 @@ def parse(name: str) -> VersionInfo:
         if kind == "v":
             raw_version = m.group(1)
             parts = re.split(r"[._]", raw_version)
-            date_suffix = re.search(r"_(\d{8})$", raw_version)
+            date_suffix = re.search(r"_(20\d{6})$", raw_version)
             if date_suffix:
                 if not _is_calendar_date(date_suffix.group(1)):
                     return VersionInfo(base, "none", (), "", is_doc, cats, True, (0, 0, 0, 0))

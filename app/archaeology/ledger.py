@@ -10,10 +10,8 @@
 from __future__ import annotations
 
 import os
-import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from uuid import uuid4
 
 
 class ArchiveError(RuntimeError):
@@ -43,36 +41,26 @@ def same_volume(a: Path, b: Path) -> bool:
     return volume_of(a) == volume_of(b)
 
 
-def _move(src: Path, dst: Path) -> None:
+def _reject_symlinks(path: Path) -> None:
+    try:
+        if path.is_symlink():
+            raise ArchiveError(f"符号链接不支持归档：{path}")
+        if path.is_dir():
+            for child in path.rglob("*"):
+                if child.is_symlink():
+                    raise ArchiveError(f"符号链接不支持归档：{child}")
+    except OSError as exc:
+        raise ArchiveError(f"符号链接检查失败：{path}") from exc
+
+
+def _move(src: Path, dst: Path, *, entry: Entry | None = None, status: str = "moved") -> None:
     if dst.exists():
         raise ArchiveError(f"目标已存在，拒绝覆盖：{dst}")
-    if same_volume(src, dst):
-        src.rename(dst)
-        return
-
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    temporary = dst.with_name(f".{dst.name}.ppn-tmp-{uuid4().hex}")
-    try:
-        if src.is_dir():
-            shutil.copytree(src, temporary)
-        else:
-            shutil.copy2(src, temporary)
-        temporary.rename(dst)
-    except Exception:
-        if temporary.exists():
-            if temporary.is_dir():
-                shutil.rmtree(temporary)
-            else:
-                temporary.unlink()
-        raise
-
-    try:
-        if src.is_dir():
-            shutil.rmtree(src)
-        else:
-            src.unlink()
-    except Exception as exc:
-        raise ArchiveError(f"目标已落位但源清理失败，保留完整副本：{src}") from exc
+    if not same_volume(src, dst):
+        raise CrossVolumeError(f"跨盘归档不支持：{volume_of(src)} → {volume_of(dst)}（{src.name}）")
+    src.rename(dst)
+    if entry is not None:
+        entry.status = status
 
 
 @dataclass
@@ -81,7 +69,6 @@ class ArchiveTransaction:
 
     entries: list[Entry] = field(default_factory=list)
     committed: bool = False
-    allow_cross_volume: bool = False
 
     def stage(self, src: Path | str, dst: Path | str) -> Entry:
         s, d = Path(src), Path(dst)
@@ -92,22 +79,28 @@ class ArchiveTransaction:
         dst_key = os.path.normcase(str(d.resolve()))
         if any(os.path.normcase(str(e.dst.resolve())) == dst_key for e in self.entries):
             raise ArchiveError(f"重复归档目标，拒绝：{d}")
-        if not self.allow_cross_volume and not same_volume(s, d):
+        if not same_volume(s, d):
             raise CrossVolumeError(f"跨盘归档默认拦截：{volume_of(s)} → {volume_of(d)}（{s.name}）")
-        self._reject_nesting(s)
+        _reject_symlinks(s)
+        self._reject_nesting(s, d)
         entry = Entry(src=s, dst=d, is_dir=s.is_dir())
         self.entries.append(entry)
         return entry
 
-    def _reject_nesting(self, candidate: Path) -> None:
-        """同一批次里不允许"父目录 + 其子项"同时归档，否则回滚顺序会打架。"""
-        c = candidate.resolve()
+    def _reject_nesting(self, candidate: Path, destination: Path) -> None:
+        """源与目标任意组合都不得存在父子关系，避免自复制和移动顺序冲突。"""
+        c, d = candidate.resolve(), destination.resolve()
+        if c == d or c in d.parents or d in c.parents:
+            raise ArchiveError(f"同批次源/目标存在父子关系，拒绝：{c} 与 {d}")
         for e in self.entries:
-            other = e.src.resolve()
-            if c == other:
-                raise ArchiveError(f"重复归档同一路径：{candidate}")
-            if other in c.parents or c in other.parents:
-                raise ArchiveError(f"同批次存在父子关系，拒绝：{candidate} 与 {e.src}")
+            for existing, existing_label in ((e.src.resolve(), "源"), (e.dst.resolve(), "目标")):
+                for new, new_label in ((c, "源"), (d, "目标")):
+                    if existing == new:
+                        raise ArchiveError(f"重复归档路径：{new}")
+                    if existing in new.parents or new in existing.parents:
+                        raise ArchiveError(
+                            f"同批次{existing_label}/新{new_label}存在父子关系，拒绝：{existing} 与 {new}"
+                        )
 
     # ---------- 执行 ----------
     def commit(self) -> list[Entry]:
@@ -118,7 +111,7 @@ class ArchiveTransaction:
         try:
             for e in ordered:
                 e.dst.parent.mkdir(parents=True, exist_ok=True)
-                _move(e.src, e.dst)
+                _move(e.src, e.dst, entry=e, status="moved")
                 e.status = "moved"
         except Exception as exc:  # noqa: BLE001 - 失败必须回滚后抛出
             try:
@@ -134,13 +127,14 @@ class ArchiveTransaction:
     def rollback(self) -> int:
         """把 status=moved 的项按相反顺序移回。返回成功还原的条目数。"""
         restored = 0
-        for e in reversed(self.entries):
+        ordered = sorted(self.entries, key=lambda e: len(e.src.parts), reverse=True)
+        for e in reversed(ordered):
             if e.status != "moved":
                 continue
             if not e.dst.exists():
                 raise ArchiveError(f"回滚源缺失：{e.dst}")
             e.src.parent.mkdir(parents=True, exist_ok=True)
-            _move(e.dst, e.src)
+            _move(e.dst, e.src, entry=e, status="rolled_back")
             e.status = "rolled_back"
             restored += 1
         self.committed = False
@@ -159,9 +153,10 @@ class ArchiveTransaction:
                 raise ArchiveError(f"还原源缺失：{e.dst}")
         restored: list[Entry] = []
         try:
-            for e in reversed(entries):
+            ordered = sorted(entries, key=lambda e: len(e.src.parts), reverse=True)
+            for e in reversed(ordered):
                 e.src.parent.mkdir(parents=True, exist_ok=True)
-                _move(e.dst, e.src)
+                _move(e.dst, e.src, entry=e, status="restored")
                 e.status = "restored"
                 restored.append(e)
             if not all(e.src.exists() and not e.dst.exists() for e in entries):
@@ -170,7 +165,7 @@ class ArchiveTransaction:
             try:
                 for e in reversed(restored):
                     e.dst.parent.mkdir(parents=True, exist_ok=True)
-                    _move(e.src, e.dst)
+                    _move(e.src, e.dst, entry=e, status="moved")
                     e.status = "moved"
             except Exception as compensation_exc:
                 raise ArchiveError(

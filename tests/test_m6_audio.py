@@ -203,3 +203,21 @@ def test_packaging_guard_flags_library():
 
 def test_packaging_guard_passes_clean_tree():
     assert mf.packaging_violations(["repo/app/audio/controller.py", "docs/a.md"]) == []
+
+
+def test_preempted_track_is_dropped_not_requeued():
+    """**当前语义**：抢占发生后，被抢占的曲目不会回到队列（直接丢弃）。
+
+    这是一个待拍板的产品问题，不是实现细节：
+      - 丢弃：提醒播完即静音，不会突兀地接着放歌（当前行为）；
+      - 回队：提醒播完自动续播原曲，更接近"暂停—继续"的直觉。
+    测试在此把现状钉住，任何一侧的改动都必须同时改这条用例，避免悄悄变语义。
+    """
+    c = pc.PlaybackController()
+    c.submit(_track("music", prio=0))
+    ev = c.submit(_track("alarm", prio=10))
+    assert ev.action == pc.ACTION_PREEMPT
+    assert c.queue == [], "被抢占的曲目当前不进队列"
+    assert c.finish().action == pc.ACTION_STOP, "提醒播完直接回到空闲"
+
+
