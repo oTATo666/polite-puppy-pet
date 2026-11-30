@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from app.core.db import write_tx
@@ -19,7 +19,10 @@ VALID_STATUS = ("planned", "moved", "rolled_back", "restored", "failed")
 
 def tail2(path: Path | str) -> str:
     """只保留最后两级路径，用于账本展示（避免落全路径）。"""
-    parts = [p for p in str(path).replace("\\", "/").rstrip("/").split("/") if p and p != ":"]
+    raw = str(path)
+    use_windows = isinstance(path, Path) or "\\" in raw or raw.startswith("//?/") or (len(raw) > 1 and raw[1] == ":")
+    parsed = PureWindowsPath(raw) if use_windows else PurePosixPath(raw)
+    parts = [part for part in parsed.parts if part and part != parsed.anchor]
     return "/".join(parts[-2:]) if len(parts) >= 2 else (parts[0] if parts else "")
 
 

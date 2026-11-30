@@ -13,6 +13,7 @@ import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 
 class ArchiveError(RuntimeError):
@@ -42,6 +43,38 @@ def same_volume(a: Path, b: Path) -> bool:
     return volume_of(a) == volume_of(b)
 
 
+def _move(src: Path, dst: Path) -> None:
+    if dst.exists():
+        raise ArchiveError(f"目标已存在，拒绝覆盖：{dst}")
+    if same_volume(src, dst):
+        src.rename(dst)
+        return
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dst.with_name(f".{dst.name}.ppn-tmp-{uuid4().hex}")
+    try:
+        if src.is_dir():
+            shutil.copytree(src, temporary)
+        else:
+            shutil.copy2(src, temporary)
+        temporary.rename(dst)
+    except Exception:
+        if temporary.exists():
+            if temporary.is_dir():
+                shutil.rmtree(temporary)
+            else:
+                temporary.unlink()
+        raise
+
+    try:
+        if src.is_dir():
+            shutil.rmtree(src)
+        else:
+            src.unlink()
+    except Exception as exc:
+        raise ArchiveError(f"目标已落位但源清理失败，保留完整副本：{src}") from exc
+
+
 @dataclass
 class ArchiveTransaction:
     """一次归档批次。`stage` 只做校验，`commit` 才真正动文件。"""
@@ -56,6 +89,9 @@ class ArchiveTransaction:
             raise ArchiveError(f"源不存在：{s}")
         if d.exists():
             raise ArchiveError(f"目标已存在，拒绝覆盖：{d}")
+        dst_key = os.path.normcase(str(d.resolve()))
+        if any(os.path.normcase(str(e.dst.resolve())) == dst_key for e in self.entries):
+            raise ArchiveError(f"重复归档目标，拒绝：{d}")
         if not self.allow_cross_volume and not same_volume(s, d):
             raise CrossVolumeError(f"跨盘归档默认拦截：{volume_of(s)} → {volume_of(d)}（{s.name}）")
         self._reject_nesting(s)
@@ -82,13 +118,15 @@ class ArchiveTransaction:
         try:
             for e in ordered:
                 e.dst.parent.mkdir(parents=True, exist_ok=True)
-                if e.is_dir:
-                    shutil.move(str(e.src), str(e.dst))
-                else:
-                    e.src.rename(e.dst)
+                _move(e.src, e.dst)
                 e.status = "moved"
         except Exception as exc:  # noqa: BLE001 - 失败必须回滚后抛出
-            self.rollback()
+            try:
+                self.rollback()
+            except Exception as rollback_exc:
+                raise ArchiveError(f"归档失败且回滚异常（{type(rollback_exc).__name__}: {rollback_exc}）") from rollback_exc
+            if not self.verify_restored():
+                raise ArchiveError(f"归档失败且回滚未完成（{type(exc).__name__}: {exc}）") from exc
             raise ArchiveError(f"归档失败已回滚（{type(exc).__name__}: {exc}）") from exc
         self.committed = True
         return self.entries
@@ -100,12 +138,9 @@ class ArchiveTransaction:
             if e.status != "moved":
                 continue
             if not e.dst.exists():
-                continue
+                raise ArchiveError(f"回滚源缺失：{e.dst}")
             e.src.parent.mkdir(parents=True, exist_ok=True)
-            if e.is_dir:
-                shutil.move(str(e.dst), str(e.src))
-            else:
-                e.dst.rename(e.src)
+            _move(e.dst, e.src)
             e.status = "rolled_back"
             restored += 1
         self.committed = False
@@ -119,18 +154,32 @@ class ArchiveTransaction:
     @staticmethod
     def restore(entries: list[Entry]) -> int:
         """一键还原一个**已提交**批次（账本读回来后调用）。"""
-        count = 0
-        for e in reversed(entries):
+        for e in entries:
             if not e.dst.exists():
-                continue
-            e.src.parent.mkdir(parents=True, exist_ok=True)
-            if e.is_dir:
-                shutil.move(str(e.dst), str(e.src))
-            else:
-                e.dst.rename(e.src)
-            e.status = "restored"
-            count += 1
-        return count
+                raise ArchiveError(f"还原源缺失：{e.dst}")
+        restored: list[Entry] = []
+        try:
+            for e in reversed(entries):
+                e.src.parent.mkdir(parents=True, exist_ok=True)
+                _move(e.dst, e.src)
+                e.status = "restored"
+                restored.append(e)
+            if not all(e.src.exists() and not e.dst.exists() for e in entries):
+                raise ArchiveError("还原终态校验失败")
+        except Exception as exc:
+            try:
+                for e in reversed(restored):
+                    e.dst.parent.mkdir(parents=True, exist_ok=True)
+                    _move(e.src, e.dst)
+                    e.status = "moved"
+            except Exception as compensation_exc:
+                raise ArchiveError(
+                    f"还原失败且补偿异常（{type(compensation_exc).__name__}: {compensation_exc}）"
+                ) from compensation_exc
+            if not all(e.dst.exists() and not e.src.exists() for e in entries):
+                raise ArchiveError(f"还原失败且补偿未完成（{type(exc).__name__}: {exc}）") from exc
+            raise ArchiveError(f"还原失败已补偿（{type(exc).__name__}: {exc}）") from exc
+        return len(restored)
 
 
 def plan_moves(items: list[tuple[Path, str]], archive_root: Path, *, version_tag: str) -> list[tuple[Path, Path]]:

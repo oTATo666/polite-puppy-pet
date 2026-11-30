@@ -105,7 +105,14 @@ def _mk(path: Path, text="x"):
 
 def test_tail2_keeps_only_last_two_segments():
     assert store.tail2(r"E:\a\b\c\d") == "c/d"
+    assert store.tail2(r"E:\a\b\c\d\\") == "c/d"
+    assert store.tail2(r"E:\v29.zip") == "v29.zip"
+    assert store.tail2(r"\\?\E:\v29.zip") == "v29.zip"
+    assert store.tail2(r"\\192.168.1.10\share\proj\v29") == "proj/v29"
+    assert store.tail2(r"\\server\share\v29.zip") == "v29.zip"
     assert store.tail2("/x/y") == "x/y"
+    assert store.tail2("//x/y") == "x/y"
+    assert store.tail2("//x/y/z") == "y/z"
     assert store.tail2("single") == "single"
 
 

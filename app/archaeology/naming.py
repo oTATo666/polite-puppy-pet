@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 
 VERSION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # 注意：不能用 \b —— 中文与下划线都被视为 \w，`v29` / `20261130` 前接 `_` 时边界不成立。
@@ -45,6 +46,14 @@ class VersionInfo:
         return self.kind != "none"
 
 
+def _is_calendar_date(value: str) -> bool:
+    try:
+        datetime.strptime(value, "%Y%m%d")
+    except ValueError:
+        return False
+    return True
+
+
 def parse(name: str) -> VersionInfo:
     """解析单个名字（文件名或目录名，可带路径，只看最后一段）。"""
     base = str(name).replace("\\", "/").rstrip("/").split("/")[-1]
@@ -61,10 +70,23 @@ def parse(name: str) -> VersionInfo:
             return VersionInfo(base, "pr", (major, minor), suffix, is_doc, cats, False,
                                (999, major, minor, 0 if not suffix else ord(suffix[0])))
         if kind == "v_underscore":
-            return VersionInfo(base, "v_underscore", (int(m.group(1)), int(m.group(2))), "",
-                               is_doc, cats, False, (300 + int(m.group(1)), int(m.group(2)), 0, 0))
+            major, minor_raw = int(m.group(1)), m.group(2)
+            if len(minor_raw) == 8 and minor_raw.startswith("20"):
+                if not _is_calendar_date(minor_raw):
+                    return VersionInfo(base, "none", (), "", is_doc, cats, True, (0, 0, 0, 0))
+                return VersionInfo(base, "v_underscore", (major,), "", is_doc, cats, False,
+                                   (300 + major, 0, 0, 0))
+            return VersionInfo(base, "v_underscore", (major, int(minor_raw)), "",
+                               is_doc, cats, False, (300 + major, int(minor_raw), 0, 0))
         if kind == "v":
-            nums = tuple(int(x) for x in re.split(r"[._]", m.group(1)))
+            raw_version = m.group(1)
+            parts = re.split(r"[._]", raw_version)
+            date_suffix = re.search(r"_(\d{8})$", raw_version)
+            if date_suffix:
+                if not _is_calendar_date(date_suffix.group(1)):
+                    return VersionInfo(base, "none", (), "", is_doc, cats, True, (0, 0, 0, 0))
+                parts.pop()
+            nums = tuple(int(x) for x in parts)
             padded = nums + (0,) * (3 - len(nums))
             return VersionInfo(base, "v", nums, "", is_doc, cats, False, (200 + padded[0], padded[1], padded[2], 0))
         if kind == "p":
@@ -72,6 +94,8 @@ def parse(name: str) -> VersionInfo:
                                (100 + int(m.group(1)), 0, 0, 0))
         if kind == "date":
             d = m.group(1)
+            if not _is_calendar_date(d):
+                continue
             return VersionInfo(base, "date", (int(d),), "", is_doc, cats, False,
                                (400, int(d), 0, 0))
 
@@ -80,11 +104,15 @@ def parse(name: str) -> VersionInfo:
 
 def rank(infos: list[VersionInfo]) -> list[VersionInfo]:
     """按版本高低排序（未知版本排最后，且保持相对顺序）。"""
-    return sorted(infos, key=lambda i: (i.needs_confirm, i.key), reverse=False)
+    return sorted(
+        infos,
+        key=lambda i: (i.needs_confirm, i.key, "" if i.needs_confirm else i.raw.casefold(), "" if i.needs_confirm else i.raw),
+        reverse=False,
+    )
 
 
 def newest(infos: list[VersionInfo]) -> VersionInfo | None:
     known = [i for i in infos if i.is_versioned]
     if not known:
         return None
-    return max(known, key=lambda i: i.key)
+    return max(known, key=lambda i: (i.key, i.raw.casefold(), i.raw))

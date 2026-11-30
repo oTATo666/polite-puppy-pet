@@ -74,3 +74,39 @@ def test_date_ranks_above_semver():
 def test_categories_detected():
     info = naming.parse("礼貌小狗_Next_v4.2_交付与验收包.zip")
     assert "交付与验收包" in info.categories
+
+
+def test_date_suffix_is_not_absorbed_into_semver():
+    info = naming.parse("polite_puppy_v29_20261130.zip")
+    assert info.kind == "v"
+    assert info.numbers == (29,)
+    assert naming.parse("app_v1.20261130.zip").numbers == (1, 20261130)
+
+
+@pytest.mark.parametrize("value", ["20261345", "20260230", "20260229"])
+def test_invalid_calendar_date_needs_confirmation(value):
+    info = naming.parse(f"backup_{value}.zip")
+    assert info.kind == "none"
+    assert info.needs_confirm is True
+
+
+def test_invalid_date_suffix_after_semver_needs_confirmation():
+    info = naming.parse("app_v29_20260230.zip")
+    assert info.kind == "none"
+    assert info.needs_confirm is True
+    upper = naming.parse("app_V29_20260230.zip")
+    assert upper.kind == "none"
+    assert upper.needs_confirm is True
+
+
+def test_valid_date_suffix_after_v_underscore_is_not_a_minor_version():
+    info = naming.parse("app_V29_20261130.zip")
+    assert info.kind == "v_underscore"
+    assert info.numbers == (29,)
+
+
+def test_newest_tie_break_is_deterministic():
+    names = ["polite_puppy_v29.exe", "polite_puppy_v29.zip", "polite_puppy_v29_onedir"]
+    infos = [naming.parse(name) for name in names]
+    assert naming.newest(infos) == naming.newest(list(reversed(infos)))
+    assert naming.rank(infos) == naming.rank(list(reversed(infos)))
