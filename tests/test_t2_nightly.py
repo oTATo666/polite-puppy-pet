@@ -247,3 +247,30 @@ def test_backup_failure_does_not_fake_failed_md(cfg, data_dir, monkeypatch):
     assert result["status"] == "mailed", "邮件已发，备份失败不得谎报失败"
     assert Path(result["md_path"]).exists()
     assert not list((data_dir / "reports").glob("*_FAILED.md"))
+
+
+# ---------- 计划任务脚本的部署陷阱（编码 + 工作目录） ----------
+
+def test_ps_scripts_utf8_bom_and_no_stale_paths():
+    """PS 5.1 对无 BOM 的 UTF-8 按 ANSI 解析，中文会变乱码并报语法错误。
+
+    脚本必须带 UTF-8 BOM，且不得残留迁移前的绝对路径，否则用户真机执行必然失败。
+    """
+    root = Path(__file__).resolve().parents[1]
+    for name in ("register_task.ps1", "unregister_task.ps1"):
+        raw = (root / "scripts" / name).read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf"), (
+            f"{name} 缺少 UTF-8 BOM：PS 5.1 会按 ANSI 解析，"
+            "中文注释乱码并报「字符串缺少终止符」"
+        )
+        text = raw.decode("utf-8-sig")
+        assert "polite_puppy_next" not in text, f"{name} 残留迁移前的旧绝对路径"
+
+
+def test_register_task_script_fixes_python_exe_workdir():
+    """开发期用 .venv\\Scripts\\python.exe 注册时，工作目录必须是仓库根，
+    否则 `python -m app.main` 找不到 app 包（注册成功但任务必然失败）。"""
+    root = Path(__file__).resolve().parents[1]
+    text = (root / "scripts" / "register_task.ps1").read_bytes().decode("utf-8-sig")
+    assert "python.exe" in text and "app\\main.py" in text
+    assert text.count("Split-Path -Parent") >= 3, "需回溯两级以上才能从 .venv\\Scripts 回到仓库根"

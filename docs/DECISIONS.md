@@ -36,6 +36,23 @@
 
 ---
 
+## ADR-003 · 计划任务脚本必须 UTF-8 with BOM，且工作目录需按 exe 类型判定
+
+- **状态**：已执行（2026-11-30）
+- **发现方式**：迁移后对 `scripts/*.ps1` 做静态语法解析，两个脚本**全部解析失败**（`意外的标记` / `字符串缺少终止符`）。
+- **根因**：
+  1. 两个脚本均为 **UTF-8 无 BOM**。Windows PowerShell 5.1 对无 BOM 的 UTF-8 按系统 ANSI（GBK）读取，中文注释变乱码并破坏字符串边界 → 语法错误。这是"O2 未真机执行"一直没暴露的部署陷阱。
+  2. `register_task.ps1` 的 `$workDir = Split-Path -Parent $exeFull`：当 `-ExePath` 指向 `.venv\Scripts\python.exe`（开发期用法）时，工作目录会落在 `.venv\Scripts`，`python -m app.main` 直接 `ModuleNotFoundError: app`——**任务能注册成功但每次执行必失败**。
+  3. `.EXAMPLE` 仍写迁移前的 `E:\polite_puppy_next\.venv\...`。
+- **决策**：
+  1. 两个 `.ps1` 改存为 **UTF-8 with BOM**（`\xEF\xBB\xBF` 前缀），保留 LF 行尾。
+  2. `$workDir` 改为按 exe 名判定：`python.exe`/`pythonw.exe` 回溯三级到仓库根并校验 `app\main.py` 存在，否则抛错；打包 exe 仍取所在目录。
+  3. `.EXAMPLE` 路径更新为 `E:\ppn_workspace\repo\.venv\Scripts\python.exe`。
+- **回归守卫**：`tests/test_t2_nightly.py` 新增 2 条——BOM 与旧路径检查、workdir 回溯逻辑检查。测试总数 115 → **117**。
+- **验证**：`[Parser]::ParseFile` 对两脚本均返回零错误。
+
+---
+
 ## 已锁定决策（不再追问）
 
 - **safety.py 冻结**：`puppy_agent/core/safety.py` SHA-256 `f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa152e41`（13,838 B），冻结禁改；任何修改须先经工单批准并更新 `FROZEN_SHA256.json`。

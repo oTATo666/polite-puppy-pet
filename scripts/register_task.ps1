@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     注册「礼貌小狗 Next」夜间日报计划任务（每日 23:30 + 登录补跑双触发）。
@@ -16,7 +16,10 @@
     powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 `
-        -ExePath 'E:\polite_puppy_next\.venv\Scripts\python.exe' -Argument '-m app.main --nightly'
+        -ExePath 'E:\ppn_workspace\repo\.venv\Scripts\python.exe' -Argument '-m app.main --nightly'
+.NOTES
+    本脚本必须以 UTF-8 with BOM 保存。Windows PowerShell 5.1 对无 BOM 的 UTF-8 按 ANSI 解析，
+    会使中文注释乱码并报「字符串缺少终止符 / 意外的标记」——这是本脚本唯一的部署陷阱。
 #>
 [CmdletBinding()]
 param(
@@ -32,7 +35,20 @@ if (-not $resolvedExe) {
     throw "找不到可执行文件：$ExePath。请先打包，或用 -ExePath 指向 .venv\Scripts\python.exe 并配 -Argument '-m app.main --nightly'。"
 }
 $exeFull = $resolvedExe.Path
+
+# 工作目录：
+#   打包 exe  -> exe 所在目录
+#   开发期 python.exe（在 .venv\Scripts 下）-> 必须回溯到仓库根，否则 `python -m app.main` 找不到 app 包
+$exeName = Split-Path -Leaf $exeFull
 $workDir = Split-Path -Parent $exeFull
+if ($exeName -ieq 'python.exe' -or $exeName -ieq 'pythonw.exe') {
+    $repoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $exeFull))
+    if (Test-Path (Join-Path $repoRoot 'app\main.py')) {
+        $workDir = $repoRoot
+    } else {
+        throw "检测到 python.exe 但未能回溯到仓库根（缺 app\main.py）：$repoRoot。请改用 -ExePath 指向打包后的 exe。"
+    }
+}
 
 $action = New-ScheduledTaskAction -Execute $exeFull -Argument $Argument -WorkingDirectory $workDir
 
