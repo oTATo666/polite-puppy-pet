@@ -272,7 +272,7 @@ def test_ps_scripts_utf8_bom_and_no_stale_paths():
     脚本必须带 UTF-8 BOM，且不得残留迁移前的绝对路径，否则用户真机执行必然失败。
     """
     root = Path(__file__).resolve().parents[1]
-    for name in ("register_task.ps1", "unregister_task.ps1"):
+    for name in ("register_task.ps1", "unregister_task.ps1", "selfcheck.ps1"):
         raw = (root / "scripts" / name).read_bytes()
         assert raw.startswith(b"\xef\xbb\xbf"), (
             f"{name} 缺少 UTF-8 BOM：PS 5.1 会按 ANSI 解析，"
