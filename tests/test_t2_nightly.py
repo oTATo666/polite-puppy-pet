@@ -289,3 +289,68 @@ def test_register_task_script_fixes_python_exe_workdir():
     text = (root / "scripts" / "register_task.ps1").read_bytes().decode("utf-8-sig")
     assert "python.exe" in text and "app\\main.py" in text
     assert text.count("Split-Path -Parent") >= 3, "需回溯两级以上才能从 .venv\\Scripts 回到仓库根"
+
+
+def _table_snapshot(conn):
+    """把除 scheduler_runs 外的所有用户表拍成快照，用于"命令不得意外写库"断言。"""
+    names = [
+        r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    ]
+    snap = {}
+    for name in names:
+        rows = conn.execute(f"SELECT * FROM {name}").fetchall()
+        snap[name] = sorted(tuple(r) for r in rows)
+    return snap
+
+
+def test_dry_run_writes_only_scheduler_runs(cfg, data_dir):
+    """§10 原则：任何写状态的命令，测试都要对数据库做前后快照。
+
+    干跑只允许在 scheduler_runs 留一行 mode=dry_run，其余表必须一字未动。
+    """
+    conn = db.init_db(data_dir / "puppy.db")
+    try:
+        before = _table_snapshot(conn)
+    finally:
+        conn.close()
+
+    nightly.run_nightly(cfg, data_dir, dry_run=True, notify_fn=_noop)
+
+    conn = db.connect(data_dir / "puppy.db")
+    try:
+        after = _table_snapshot(conn)
+        run = conn.execute("SELECT mode, status FROM scheduler_runs ORDER BY id DESC LIMIT 1").fetchone()
+    finally:
+        conn.close()
+
+    assert (run["mode"], run["status"]) == ("dry_run", "dry_run")
+    assert set(before) == set(after)
+    for name in before:
+        if name == "scheduler_runs":
+            continue
+        assert before[name] == after[name], f"干跑意外改写了表 {name}"
+
+
+def test_health_counts_only_nightly_success(cfg, data_dir):
+    """健康判定只认 mode=nightly 的成功：dry_run 与 manual 无论跑多少次都不算数。"""
+    nightly.run_nightly(cfg, data_dir, dry_run=True, notify_fn=_noop)
+
+    conn = db.connect(data_dir / "puppy.db")
+    try:
+        assert health.check_health(conn, cfg)["alert"] is True
+
+        # 手工补一条 manual 的成功记录，同样不得解除告警
+        run_id = health.start_run(conn, mode="manual")
+        health.finish_run(conn, run_id, "success")
+        state = health.check_health(conn, cfg)
+        assert state["alert"] is True and state["reason"] == "从未有成功日报"
+
+        # 真实夜间成功后才解除
+        run_id = health.start_run(conn, mode="nightly")
+        health.finish_run(conn, run_id, "success")
+        state = health.check_health(conn, cfg)
+        assert state["alert"] is False and state["reason"] == "正常"
+    finally:
+        conn.close()

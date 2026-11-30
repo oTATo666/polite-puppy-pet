@@ -298,7 +298,8 @@ def test_init_db_creates_all_t0_tables(isolated_data_dir):
             "archive_ledger", "commitments", "mail_cursor",
         }
         assert expected <= names
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        expected_version = len(list(db.MIGRATIONS_DIR.glob("*.sql")))
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == expected_version
     finally:
         conn.close()
 

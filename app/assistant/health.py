@@ -8,17 +8,21 @@ from typing import Any
 from app.core.db import write_tx
 
 SUCCESS_STATUSES = ("success",)
+# 只有真实夜间运行才计入健康判定；dry_run / manual 等任何新模式都不得静音死人开关。
+HEALTH_MODE = "nightly"
 
 
 def _now_iso(now: datetime | None = None) -> str:
     return (now or datetime.now()).isoformat(timespec="seconds")
 
 
-def start_run(conn: sqlite3.Connection, *, now: datetime | None = None) -> int:
+def start_run(
+    conn: sqlite3.Connection, *, mode: str = HEALTH_MODE, now: datetime | None = None
+) -> int:
     with write_tx(conn):
         cur = conn.execute(
-            "INSERT INTO scheduler_runs(started_at, status) VALUES(?, 'running')",
-            (_now_iso(now),),
+            "INSERT INTO scheduler_runs(started_at, status, mode) VALUES(?, 'running', ?)",
+            (_now_iso(now), mode),
         )
     return int(cur.lastrowid)
 
@@ -45,8 +49,10 @@ def check_health(
     now = now or datetime.now()
     threshold = float(cfg.get("nightly", {}).get("health_alert_hours", 26))
     row = conn.execute(
-        "SELECT finished_at FROM scheduler_runs WHERE status='success' AND finished_at IS NOT NULL"
-        " ORDER BY finished_at DESC LIMIT 1"
+        "SELECT finished_at FROM scheduler_runs"
+        " WHERE mode=? AND status='success' AND finished_at IS NOT NULL"
+        " ORDER BY finished_at DESC LIMIT 1",
+        (HEALTH_MODE,),
     ).fetchone()
     if row is None:
         return {"alert": True, "hours_since_success": None, "last_success_at": None,

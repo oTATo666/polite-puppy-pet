@@ -67,6 +67,23 @@
 
 ---
 
+## ADR-005 · `scheduler_runs.mode` 结构化隔离运行模式（v4.3 修订第 2 条）
+
+- **状态**：已执行（2026-11-30）
+- **背景**：ADR-004 只把 dry_run 的状态值改掉，仍属"改值"而非"改结构"。今后任何新模式（manual / 补跑 / 未来 T4+ 的即时触发）都可能再次污染健康判定。
+- **决策**：
+  1. 迁移 `0002_scheduler_mode.sql`：`scheduler_runs` 增 `mode TEXT NOT NULL DEFAULT 'nightly'` + `(mode,status,finished_at)` 索引。
+  2. `health.start_run(conn, *, mode=HEALTH_MODE)`；`nightly` 按是否干跑传 `nightly`/`dry_run`。
+  3. `check_health()` 只统计 `mode='nightly' AND status='success'`。任何新增模式都默认不计入。
+  4. 存量行按 `status='dry_run'` 回填 `mode='dry_run'`。
+- **配套原则（v4.3 §10 新增）**：凡会写状态的命令，测试必须对数据库做**前后全表快照**，断言除目标表外零变化。
+- **回归守卫**：
+  - `test_dry_run_writes_only_scheduler_runs`（全表快照，只允许 scheduler_runs 多一行）
+  - `test_health_counts_only_nightly_success`（dry_run / manual 均不解除告警，真实 nightly 才解除）
+- **迁移影响**：`user_version` 1 → 2；`test_init_db_creates_all_t0_tables` 改为断言"等于迁移文件数"而非硬编码 1。
+
+---
+
 ## 已锁定决策（不再追问）
 
 - **safety.py 冻结**：`puppy_agent/core/safety.py` SHA-256 `f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa152e41`（13,838 B），冻结禁改；任何修改须先经工单批准并更新 `FROZEN_SHA256.json`。

@@ -114,7 +114,7 @@ def run_nightly(
     notify_fn = notify_fn or notify.notify
     send_fn = send_fn or mailer.send_daily_report
     reports_dir = data_dir / "reports"
-    run_id = health.start_run(conn, now=now_dt)
+    run_id = health.start_run(conn, mode="dry_run" if dry_run else "nightly", now=now_dt)
     t0 = time.monotonic()
 
     try:

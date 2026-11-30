@@ -3,3 +3,6 @@
 # 冻结/校验文件必须字节级不变（SHA-256 门禁），禁止任何行尾转换（后置规则优先）
 puppy_agent/core/safety.py -text
 *.sql -text
+# 计划任务脚本：固定 LF，且必须 UTF-8 with BOM（BOM 由 test_t2_nightly 守卫，
+# PS 5.1 读无 BOM 的 UTF-8 会按 ANSI 解析导致语法错误）
+*.ps1 text eol=lf
