@@ -1,4 +1,4 @@
-"""CLI 入口：--version / --check-config / --check-task / --nightly [--dry-run] [--now]。"""
+"""CLI 入口：--version / --check-config / --check-task / --nightly [--dry-run]。"""
 from __future__ import annotations
 
 import argparse
@@ -17,7 +17,6 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-task", action="store_true", help="自检凭据可读性与自监控健康")
     parser.add_argument("--nightly", action="store_true", help="夜间日报入口")
     parser.add_argument("--dry-run", action="store_true", help="干跑：生成预览，不发信不写正式状态")
-    parser.add_argument("--now", action="store_true", help="立即生成今日日报（手动触发；CLI 调用本身即立即执行）")
     parser.add_argument("--report-date", help="指定报告日期 YYYY-MM-DD（补跑）")
     parser.add_argument("--verify", metavar="ZIP_OR_DIR", help="验收交付包（.zip 或含 .zip 的目录），只读流式")
     parser.add_argument("--profile", default="promise_style", help="验包模板名（默认 promise_style）")

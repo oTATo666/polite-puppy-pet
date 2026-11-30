@@ -362,6 +362,13 @@ def test_cli_verify_mismatch_exit_1(data_dir, tmp_path):
     assert "不吻合" in proc.stdout
 
 
+def test_cli_now_flag_removed(data_dir):
+    # T3-F B：--now 曾"承诺立即生日报、实际解析不消费"，已删除；argparse 须拒绝且 help 不再列出
+    proc = _run_cli(["--now"], data_dir)
+    assert proc.returncode == 2, "--now 死参数已删除，应被 argparse 拒绝"
+    assert "--now" not in _run_cli(["--help"], data_dir).stdout
+
+
 def test_profile_seeded_to_user_data(cfg, data_dir):
     verifier.load_profile("promise_style", data_dir)
     seeded = data_dir / "verify_profiles" / "promise_style.json"
