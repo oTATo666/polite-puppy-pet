@@ -1,0 +1,32 @@
+# 决策记录（DECISIONS / ADR）
+
+礼貌小狗 Next v4.2 独立项目的锁定决策与待拍板事项。每条标注状态，避免跨会话重复追问。
+
+---
+
+## ADR-001 · 主 venv Python 版本锁 3.10（已 EOL），是否升 3.11+ 待用户拍板
+
+- **状态**：待用户拍板（OPEN）
+- **日期**：2026-11-30（T3-F D-3 记录）
+- **背景**：
+  - 施工方案与审核协议锁定运行环境为「Python 3.10+」；本机主 venv `E:\polite_puppy_next\.venv` 实测 Python 3.10.11。
+  - Python 3.10 已于 2026-10 结束官方安全支持（EOL），不再收安全补丁。
+  - 主 venv 依赖：pytest 9.2.0 / keyring 25.7.0 / winotify 1.1.0 / Pillow 12.3.0（钉版本）；无 torch/rembg/numpy。
+  - 抠图工具 venv `E:\polite_puppy_next_tools\.venv-sprite`（rembg/onnxruntime/numpy/Pillow）独立隔离，不受主 venv 版本影响。
+- **决策（当前）**：维持 3.10.11，**未擅自升级**。协议锁「3.10+」属锁定决策，施工方不单方面变更。
+- **待拍板选项**：
+  1. 维持 3.10.11（接受 EOL 风险，本机离线本地优先场景暴露面有限）。
+  2. 升级主 venv 至 3.11+（需重验全部依赖兼容性与 115 测试，重钉 Pillow 等版本，更新协议环境条款）。
+- **影响范围**：若升级，需重跑全套测试 + 真实包 `--verify` 复验 + 更新 requirements 与协议环境锁定条款；工具 venv 可独立评估。
+- **备注**：本条仅记录待决，不构成升级授权。升级须用户明确批准并另立工单。
+
+---
+
+## 已锁定决策（不再追问）
+
+- **safety.py 冻结**：`puppy_agent/core/safety.py` SHA-256 `f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa152e41`（13,838 B），冻结禁改；任何修改须先经工单批准并更新 `FROZEN_SHA256.json`。
+- **收件人结构性锁死**：config 绝不设收件人字段（`_reject_recipient_fields` 主动拒绝）；日报恒发 keyring SMTP 登录账号本人，强制 TLS。
+- **诺言数据不进模型**：夜间日报确定性渲染，诺言只读桥数据绝不进任何 LLM 提示词。
+- **验包纯内存**：全程 `zipfile.ZipFile.open()` 流式，零落盘解压。
+- **停损边界**：止于 T3（14 天价值停损点）；T4–T9 预留，须新工单批准方可开工。
+- **Promise 合并提案**：parked，仅提案，未确认不恢复。

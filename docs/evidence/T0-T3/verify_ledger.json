@@ -1,0 +1,23 @@
+{
+  "package": "Downloads/Promise_v1.5_PR-P5-13a_完整交付与验收包.zip",
+  "package_path": "C:\\Users\\Na-Liu-PC2\\Downloads\\Promise_v1.5_PR-P5-13a_完整交付与验收包.zip",
+  "package_sha256": "7450cc8d606308d2507d1dbee3b53046c24566229c537fdd8a4a9861c4005a03",
+  "profile_id": "promise_style",
+  "verdict": "trusted",
+  "verdict_label": "可信",
+  "level_reached": 6,
+  "differences": [],
+  "warnings": [],
+  "downgrade_reasons": [],
+  "summary": {
+    "l1": "6/6",
+    "l2": "10/10",
+    "l3": "31/31",
+    "l4": "126/126",
+    "l5": "e2ad9568"
+  },
+  "evidence_sha256": "ba177d8f6f58f8ea527cf4d2aede79e46cd3109dfa7cb44012f3a230d88d32a8",
+  "disclaimer": "哈希吻合只证明文件与报告一致，不证明门禁设计有效，也不证明代码正确。",
+  "verified_at": "2026-11-30T13:43:53",
+  "id": 1
+}
