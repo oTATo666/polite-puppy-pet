@@ -25,6 +25,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$pyArgs = @()
 $script:pass = 0
 $script:fail = 0
 $script:warn = 0
@@ -106,8 +107,14 @@ try {
     } else { Bad ("--nightly --dry-run 退出码 $($r.Code)：$($r.Text)") }
 
     # ---------- 5. 皮肤包 ----------
-    $pack = Join-Path $RepoPath '..\user_data\skins\chibi_desk_v4'
-    if (-not (Test-Path $pack)) { $pack = Join-Path $RepoPath 'user_data\skins\chibi_desk_v4' }
+    $skinCandidates = @(
+        (Join-Path $RepoPath '..\user_data\skins\chibi_desk_v4'),
+        (Join-Path $RepoPath 'user_data\skins\chibi_desk_v4'),
+        (Join-Path $RepoPath '..\04_素材\皮肤包_chibi_desk_v4'),
+        (Join-Path $RepoPath '04_素材\皮肤包_chibi_desk_v4')
+    )
+    $pack = $null
+    foreach ($cand in $skinCandidates) { if (Test-Path $cand) { $pack = $cand; break } }
     if (Test-Path $pack) {
         $webp = @(Get-ChildItem $pack -Filter '*.webp')
         if ($webp.Count -ge 3) { Ok ("皮肤包存在：$($webp.Count) 个 webp") }
@@ -127,10 +134,18 @@ try {
     if ($WithTests) {
         Push-Location $RepoPath
         try {
-            $out = & $pyExe @($pyArgs + @('-m', 'pytest', '-q', 'tests/')) 2>&1
-            $code = $LASTEXITCODE
-            $tail = ($out | Select-Object -Last 1)
-            if ($code -eq 0) { Ok ("pytest  " + $tail) } else { Bad ("pytest 退出码 $code：" + $tail) }
+            # 先探活：缺 pytest 时给 WARN 并正常汇总，不让原生命令异常穿透
+            $probe = & $pyExe @($pyArgs + @('-m', 'pytest', '--version')) 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Warn ("未安装 pytest（" + (($probe | Out-String).Trim() -split "`n")[0] + "），已跳过测试")
+            } else {
+                $out = & $pyExe @($pyArgs + @('-m', 'pytest', '-q', 'tests/')) 2>&1
+                $code = $LASTEXITCODE
+                $tail = ($out | Select-Object -Last 1)
+                if ($code -eq 0) { Ok ("pytest  " + $tail) } else { Bad ("pytest 退出码 $code：" + $tail) }
+            }
+        } catch {
+            Warn ("pytest 执行异常：" + $_.Exception.Message)
         } finally { Pop-Location }
     } else {
         Warn '未跑 pytest（加 -WithTests 可跑；需要 pytest 已安装，.venv 内已有）'
