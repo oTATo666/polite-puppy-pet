@@ -354,3 +354,27 @@ def test_health_counts_only_nightly_success(cfg, data_dir):
         assert state["alert"] is False and state["reason"] == "正常"
     finally:
         conn.close()
+
+def test_offline_workbench_is_reported_not_hidden(cfg):
+    """工作台离线时，日报必须显示「工作台未运行」，不能静默省略成「一切正常」。
+
+    否则用户无法区分"今天没有待审批"与"根本没采到"——后者是红线级的误导。
+    """
+    data = {"report_date": "2026-11-30", "promise_online": False,
+            "pending_cards": [], "quota": {}, "fs": {}, "usage": {},
+            "verifications": [], "archivable": [], "commitments": [], "tomorrow": []}
+    rendered = report.render(data, cfg)
+    md = rendered["markdown"]
+    assert "工作台未运行" in md
+    assert "一切正常" not in md, "离线时不得声称一切正常"
+    assert "待审批" in md
+
+
+def test_online_empty_still_says_all_clear(cfg):
+    """在线且确实无事项时，才允许说「一切正常」。"""
+    data = {"report_date": "2026-11-30", "promise_online": True,
+            "pending_cards": [], "quota": {}, "fs": {}, "usage": {},
+            "verifications": [], "archivable": [], "commitments": [], "tomorrow": []}
+    md = report.render(data, cfg)["markdown"]
+    assert "一切正常" in md
+    assert "工作台未运行" not in md

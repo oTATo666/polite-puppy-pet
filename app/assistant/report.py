@@ -59,7 +59,9 @@ def render(data: dict, cfg: dict) -> dict:
         note = f"（{bad} 个不吻合）" if bad else ""
         glance.append(f"新包 {len(verifications)} 个已验{note}")
     if not glance:
-        glance.append("一切正常")
+        # 只有"确认在线且确实没有事项"才敢说一切正常；工作台离线时必须显式告警
+        glance.append("一切正常" if data.get("promise_online") is not False
+                      else "工作台未运行：待审批与额度未采集，其余板块正常")
     sections.append(("一眼看完", glance))
 
     if pending:
@@ -70,6 +72,9 @@ def render(data: dict, cfg: dict) -> dict:
             for c in pending
         ]
         sections.append(("待审批", items))
+    elif data.get("promise_online") is False:
+        # §4.5 失败显示：采不到 ≠ 没有。静默省略会让"工作台没开"伪装成"今天很干净"。
+        sections.append(("待审批", ["工作台未运行（127.0.0.1:7100 无响应），本轮未采集待审批与额度"]))
 
     if quota:
         est = "（有估算项）" if quota.get("has_estimated") else ""
@@ -140,6 +145,9 @@ def _subject(data, pending, quota, commitments, field: Callable) -> str:
         parts.append(f"额度 {field(quota.get('pill_summary', '注意'))}")
     if parts:
         return f"【小狗日报】{date_md} · " + " · ".join(parts)
+    if data.get("promise_online") is False:
+        # 主题行是手机上唯一能看到的一行，不能在这里谎报"一切正常"
+        return f"【小狗日报】{date_md} · 工作台未运行"
     return f"【小狗日报】{date_md} · 一切正常"
 
 
