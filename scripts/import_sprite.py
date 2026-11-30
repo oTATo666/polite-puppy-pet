@@ -291,6 +291,8 @@ def write_skin_json(
     """原子写（.tmp + os.replace + .bak），并合并已有形态而非清空（P1-7）。
 
     anchor_y 由导入方按各形态画布高度算出（扣掉底部 pad）传入，不写死 1.0。
+    canvas 从实际 WebP 像素读出（文件缺席则省略，兼容存量/合并写入）；顶层声明
+    anchor_convention=top_origin、render_mode=native_pixels，供 M3 壳层按原生像素绘制不缩放（T3-F C）。
     """
     manifest = pack_dir / "skin.json"
     forms: dict[str, dict] = {}
@@ -306,13 +308,21 @@ def write_skin_json(
             pass
     for form, rel in form_files.items():
         anchor_y = anchors.get(form, 1.0) if anchors else 1.0
-        forms[form] = {"idle": rel, "working": rel, "scale": 1.0, "anchor_y": anchor_y}
+        entry = {"idle": rel, "working": rel, "scale": 1.0, "anchor_y": anchor_y}
+        try:
+            with Image.open(pack_dir / rel) as im:
+                entry["canvas"] = list(im.size)
+        except OSError:
+            pass
+        forms[form] = entry
     if sources:
         existing_sources.update(sources)
     data = {
         "schema_version": 1,
         "pack_id": pack_id,
         "display_name": display_name,
+        "anchor_convention": "top_origin",
+        "render_mode": "native_pixels",
         "forms": forms,
     }
     if existing_sources:

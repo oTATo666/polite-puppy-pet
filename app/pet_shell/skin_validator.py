@@ -88,6 +88,14 @@ def validate_skin_pack(pack_dir: Path) -> SkinValidation:
     if not data.get("display_name"):
         result.warnings.append("display_name 缺失")
 
+    ac = data.get("anchor_convention")
+    if ac is None:
+        result.warnings.append("anchor_convention 缺失（存量包兼容；建议 top_origin）")
+    elif ac != "top_origin":
+        result.errors.append(f"anchor_convention 非法 {ac!r}（仅支持 top_origin）")
+    if data.get("render_mode") != "native_pixels":
+        result.warnings.append(f"render_mode {data.get('render_mode')!r} 非 native_pixels（禁止缩放适配）")
+
     forms = data.get("forms")
     if not isinstance(forms, dict) or not forms:
         result.errors.append("forms 缺失、非法或为空（至少声明一个形态）")
@@ -106,4 +114,16 @@ def validate_skin_pack(pack_dir: Path) -> SkinValidation:
             value = spec.get(key, default)
             if not isinstance(value, (int, float)) or not 0 < value <= 8:
                 result.warnings.append(f"{form}.{key} 值 {value!r} 异常，回退默认 {default}")
+        canvas = spec.get("canvas")
+        idle_rel = spec.get("idle")
+        if canvas is None:
+            result.warnings.append(f"{form}.canvas 缺失（建议声明实际 WebP 像素尺寸）")
+        elif isinstance(idle_rel, str) and (pack_dir / idle_rel).is_file():
+            try:
+                with Image.open(pack_dir / idle_rel) as im:
+                    actual = list(im.size)
+            except OSError:
+                actual = None
+            if actual is not None and (not isinstance(canvas, list) or canvas != actual):
+                result.errors.append(f"{form}.canvas {canvas!r} 与 WebP 实际尺寸 {actual} 不符")
     return result

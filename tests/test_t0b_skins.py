@@ -384,6 +384,49 @@ def test_validator_pack_id_dir_mismatch_warns(tmp_path, src_gif):
     assert result.warnings and any("不一致" in w for w in result.warnings)
 
 
+# ---------- T3-F C：skin.json 契约字段 canvas / anchor_convention / render_mode ----------
+
+def test_skin_json_declares_canvas_and_anchor_convention(tmp_path, src_gif):
+    pack_dir = tmp_path / "skins" / "contract_pack"
+    info = imp.import_sprite(src_gif, pack_dir, "academy_active.webp", remove_fn=_synthetic_remover)
+    imp.write_skin_json(
+        pack_dir, "contract_pack", "契约包", {"academy": "academy_active.webp"},
+        anchors={"academy": info["anchor_y"]},
+    )
+    data = json.loads((pack_dir / "skin.json").read_text(encoding="utf-8"))
+    assert data["schema_version"] == 1, "纯新增字段，schema_version 不变"
+    assert data["anchor_convention"] == "top_origin"
+    assert data["render_mode"] == "native_pixels"
+    assert data["forms"]["academy"]["canvas"] == [info["width"], info["height"]]
+    assert skin_validator.validate_skin_pack(pack_dir).ok
+    # canvas 与实物不符必须 error（M3 接壳防 fit-to-box 跳变）
+    data["forms"]["academy"]["canvas"] = [info["width"] + 1, info["height"]]
+    (pack_dir / "skin.json").write_text(json.dumps(data), encoding="utf-8")
+    bad = skin_validator.validate_skin_pack(pack_dir)
+    assert not bad.ok and any("canvas" in e and "不符" in e for e in bad.errors)
+
+
+def test_validator_anchor_and_render_mode_contract(tmp_path, src_gif):
+    pack_dir = _build_valid_pack(tmp_path, src_gif)
+    manifest = pack_dir / "skin.json"
+    base = json.loads(manifest.read_text(encoding="utf-8"))
+    # anchor_convention 缺失 → warning 不 error（存量包兼容）
+    d = dict(base); d.pop("anchor_convention")
+    manifest.write_text(json.dumps(d), encoding="utf-8")
+    r = skin_validator.validate_skin_pack(pack_dir)
+    assert r.ok and any("anchor_convention" in w for w in r.warnings)
+    # anchor_convention 存在但非 top_origin → error
+    d = dict(base); d["anchor_convention"] = "bottom_origin"
+    manifest.write_text(json.dumps(d), encoding="utf-8")
+    r = skin_validator.validate_skin_pack(pack_dir)
+    assert not r.ok and any("anchor_convention" in e for e in r.errors)
+    # render_mode 非 native_pixels → warning
+    d = dict(base); d["render_mode"] = "fit_to_box"
+    manifest.write_text(json.dumps(d), encoding="utf-8")
+    r = skin_validator.validate_skin_pack(pack_dir)
+    assert r.ok and any("render_mode" in w for w in r.warnings)
+
+
 # ---------- 红线：puppy_agent 零污染 ----------
 
 def test_import_does_not_touch_puppy_agent(tmp_path, src_gif):
