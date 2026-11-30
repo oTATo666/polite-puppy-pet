@@ -232,6 +232,21 @@ def test_dry_run_preview_no_formal_state(cfg, data_dir):
         conn.close()
 
 
+def test_dry_run_does_not_silence_deadman_switch(cfg, data_dir):
+    """干跑若记 success，会让 26 小时死人开关被"测试过一次"永久静音 ——
+    真实定时任务从没跑起来也一直报"正常"。干跑必须记 dry_run，且健康判定仍告警。"""
+    nightly.run_nightly(cfg, data_dir, dry_run=True, notify_fn=_noop)
+    conn = db.connect(data_dir / "puppy.db")
+    try:
+        status = conn.execute("SELECT status FROM scheduler_runs ORDER BY id DESC LIMIT 1").fetchone()[0]
+        assert status == "dry_run", f"干跑被记成了 {status}"
+        health_state = health.check_health(conn, cfg)
+        assert health_state["alert"] is True
+        assert health_state["reason"] == "从未有成功日报"
+    finally:
+        conn.close()
+
+
 def test_backup_failure_does_not_fake_failed_md(cfg, data_dir, monkeypatch):
     cfg["mail"]["enabled"] = True
     monkeypatch.setattr(secrets, "credentials_available", lambda: True)

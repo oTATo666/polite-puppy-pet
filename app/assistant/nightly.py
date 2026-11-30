@@ -124,7 +124,8 @@ def run_nightly(
             rendered = report.render(data, cfg)
             preview = reports_dir / f"{report_date}_preview.md"
             preview.write_text(rendered["markdown"], encoding="utf-8")
-            health.finish_run(conn, run_id, "success", duration_ms=int((time.monotonic() - t0) * 1000), now=now_dt)
+            # 干跑不得记为 success：否则 check_health 的 26 小时死人开关会被"测试跑过一次"永久静音
+            health.finish_run(conn, run_id, "dry_run", duration_ms=int((time.monotonic() - t0) * 1000), now=now_dt)
             return {
                 "dry_run": True, "report_date": report_date, "preview_path": str(preview),
                 "subject": rendered["subject"], "markdown": rendered["markdown"], "html": rendered["html"],

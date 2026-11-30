@@ -53,6 +53,20 @@
 
 ---
 
+## ADR-004 · 干跑不得写入 `scheduler_runs.status='success'`（会静音死人开关）
+
+- **状态**：已执行（2026-11-30）
+- **发现方式**：迁移后跑一次 `--nightly --dry-run`，随后 `--check-task` 的结论从「健康告警：从未有成功日报」变成「正常」，与事实（真实定时任务从未运行）矛盾。查库确认 `scheduler_runs` 新增一行 `status=success`。
+- **根因**：`run_nightly()` 在 dry_run 分支前就 `health.start_run()`，dry_run 分支又 `finish_run(..., "success")`；而 `check_health()` 只认 `status='success'` 的最新记录。
+- **影响**：用户只要手动跑过 `--dry-run`（联调期极常见，甚至每日跑），26 小时死人开关就被永久静音——**这恰好掩盖了"定时任务根本没注册成功"这一最需要被告警的场景**。
+- **决策**：
+  1. dry_run 分支改为 `finish_run(..., "dry_run")`。
+  2. `check_health()` 维持只认 `success`，故 `dry_run` 不再计入。
+  3. 已污染的存量行（`user_data/puppy.db` 中 id=1）就地更正为 `dry_run`。
+- **回归守卫**：`test_dry_run_does_not_silence_deadman_switch`——干跑后断言 `status=='dry_run'` 且 `check_health().alert is True` 且 reason 仍为「从未有成功日报」。测试总数 115 → **118**。
+
+---
+
 ## 已锁定决策（不再追问）
 
 - **safety.py 冻结**：`puppy_agent/core/safety.py` SHA-256 `f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa152e41`（13,838 B），冻结禁改；任何修改须先经工单批准并更新 `FROZEN_SHA256.json`。
