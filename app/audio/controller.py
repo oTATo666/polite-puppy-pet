@@ -3,6 +3,12 @@
 计划书 M6 DoD：「播歌可随时暂停/打断、不阻塞 UI；发布包不含曲库」。
 
 本模块只描述**该播什么、什么时候抢占**，不碰音频设备、不 import 任何 TTS 库。
+
+抢占语义（2026-11-30 拍板）：高优先级曲目抢占当前后，**被抢占的曲目按原优先级回到队列**，
+提醒播完会自动续播原曲；只有队列已满且原曲优先级最低时才放弃回队。
+
+抢占语义（2026-11-30 拍板）：高优先级曲目抢占当前后，**被抢占的曲目按原优先级回到队列**，
+提醒播完会自动续播原曲；只有队列已满且原曲优先级最低时才放弃回队。
 真正的播放由 worker 进程执行；这里保证调度决策是确定的、可断言的。
 """
 from __future__ import annotations
@@ -71,14 +77,39 @@ class PlaybackController:
             previous = self.current
             self.current = track
             self.state = STATE_PLAYING
-            return Event(ACTION_PREEMPT, track, f"抢占 {previous.track_id}（优先级 {track.priority}>{previous.priority}）")
+            note = f"抢占 {previous.track_id}（优先级 {track.priority}>{previous.priority}）"
+            if self._requeue(previous):
+                note += f"，原曲已按优先级 {previous.priority} 回到队列"
+            else:
+                note += "，队列已满且原曲优先级最低，未能回队"
+            return Event(ACTION_PREEMPT, track, note)
 
         if len(self._queue) >= self.queue_limit:
             return Event(ACTION_REJECT, track, f"队列已满（{self.queue_limit}）")
 
+        self._enqueue(track)
+        return Event(ACTION_QUEUED, track, f"入队，当前队列 {len(self._queue)}")
+
+    # ---------- 入队 / 回队 ----------
+    def _enqueue(self, track: Track) -> None:
         self._queue.append(track)
         self._queue.sort(key=lambda t: t.priority, reverse=True)   # 高优先级先出队
-        return Event(ACTION_QUEUED, track, f"入队，当前队列 {len(self._queue)}")
+
+    def _requeue(self, track: Track) -> bool:
+        """被抢占的曲目按**原优先级**回到队列。
+
+        队列满时挤掉优先级最低的一项；若被抢占曲目本身就是最低优先级，则放弃回队
+        （宁可丢它，也不为了塞它而丢掉更重要的待播项）。
+        """
+        if len(self._queue) < self.queue_limit:
+            self._enqueue(track)
+            return True
+        lowest = min(self._queue, key=lambda t: t.priority)
+        if lowest.priority < track.priority:
+            self._queue.remove(lowest)
+            self._enqueue(track)
+            return True
+        return False
 
     # ---------- 结束 / 打断 ----------
     def finish(self) -> Event:

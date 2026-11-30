@@ -205,19 +205,54 @@ def test_packaging_guard_passes_clean_tree():
     assert mf.packaging_violations(["repo/app/audio/controller.py", "docs/a.md"]) == []
 
 
-def test_preempted_track_is_dropped_not_requeued():
-    """**当前语义**：抢占发生后，被抢占的曲目不会回到队列（直接丢弃）。
-
-    这是一个待拍板的产品问题，不是实现细节：
-      - 丢弃：提醒播完即静音，不会突兀地接着放歌（当前行为）；
-      - 回队：提醒播完自动续播原曲，更接近"暂停—继续"的直觉。
-    测试在此把现状钉住，任何一侧的改动都必须同时改这条用例，避免悄悄变语义。
-    """
+def test_preempted_track_requeued_at_original_priority():
+    """2026-11-30 拍板：抢占后原曲按原优先级回到队列，提醒播完自动续播。"""
     c = pc.PlaybackController()
     c.submit(_track("music", prio=0))
     ev = c.submit(_track("alarm", prio=10))
     assert ev.action == pc.ACTION_PREEMPT
-    assert c.queue == [], "被抢占的曲目当前不进队列"
-    assert c.finish().action == pc.ACTION_STOP, "提醒播完直接回到空闲"
+    assert "回到队列" in ev.reason
+    assert [t.track_id for t in c.queue] == ["music"]
+    nxt = c.finish()
+    assert nxt.action == pc.ACTION_NEXT and nxt.track.track_id == "music", "提醒播完应续播原曲"
+
+
+def test_requeued_track_keeps_order_by_priority():
+    """回队也要按优先级排：原曲 3 分，队列里已有 2 分项 → 原曲先播。"""
+    c = pc.PlaybackController()
+    c.submit(_track("music", prio=3))
+    c.submit(_track("waiting", prio=2))
+    c.submit(_track("alarm", prio=10))
+    assert [t.track_id for t in c.queue] == ["music", "waiting"]
+    assert c.finish().track.track_id == "music"
+
+
+def test_requeue_evicts_lowest_when_queue_full():
+    """队列满时挤掉最低优先级项给原曲腾位。"""
+    c = pc.PlaybackController(queue_limit=1)
+    c.submit(_track("music", prio=5))
+    c.submit(_track("low", prio=4))          # 占满队列
+    ev = c.submit(_track("alarm", prio=10))  # 抢占 music，music(5) > low(4)
+    assert "回到队列" in ev.reason
+    assert [t.track_id for t in c.queue] == ["music"]
+
+
+def test_requeue_gives_up_when_original_is_lowest():
+    """原曲优先级不高于队列最低项时，宁可丢它也不挤掉更重要的待播项。"""
+    c = pc.PlaybackController(queue_limit=1)
+    c.submit(_track("music", prio=0))
+    c.submit(_track("same", prio=0))
+    ev = c.submit(_track("alarm", prio=10))
+    assert "未能回队" in ev.reason
+    assert [t.track_id for t in c.queue] == ["same"]
+
+
+def test_interrupt_never_requeues():
+    """急停是"清场"，与抢占不同：不保留任何待播项。"""
+    c = pc.PlaybackController()
+    c.submit(_track("music", prio=0))
+    c.submit(_track("alarm", prio=10))       # music 回队
+    c.interrupt(reason="急停")
+    assert c.queue == [] and c.current is None and c.state == pc.STATE_IDLE
 
 
