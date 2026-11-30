@@ -6,7 +6,13 @@
 
 ## ADR-001 · 主 venv Python 版本锁 3.10（已 EOL），是否升 3.11+ 待用户拍板
 
-- **状态**：待用户拍板（OPEN）
+- **状态**：**已实测具备升级条件（2026-11-30），待用户批准执行**（OPEN）
+- **2026-11-30 实测补充**：
+  - 本机已装 Python 3.12.10；以 `requirements.txt` + `requirements-dev.txt` 建独立 venv（`tools\.venv312`），**未改一行代码**：
+    - `pytest -q tests/` → **120 passed**（3.10: 37s / 3.12: 59s）
+    - 真实包 `--verify` → `trusted · level 6`，L1 6/6 · L2 10/10 · L3 31/31 · L4 126/126 · L5 `e2ad9568`，与 3.10 完全一致
+  - 结论：主程序 venv 可平滑升到 3.12；音频 worker 仍留 3.10（保护 `torch cu128`），两者本就隔离。
+  - 待办：升级后需重钉 `requirements.txt` 版本、复验 PyInstaller 打包（M7）、更新协议 §15.2 环境条款。
 - **日期**：2026-11-30（T3-F D-3 记录）
 - **背景**：
   - 施工方案与审核协议锁定运行环境为「Python 3.10+」；本机主 venv `E:\polite_puppy_next\.venv` 实测 Python 3.10.11。
