@@ -1,0 +1,21 @@
+# 首夜预演（真实路径，非干跑）
+
+- 时间：2026-11-30 16:32
+- 方式：隔离数据目录 E:/tmp/ppn_preflight，执行 python -m app.main --nightly
+- 目的：在首夜 23:30 前验证真实链路（租约→采集→渲染→落盘→状态→备份），不用等夜里翻车
+
+```
+[nightly] OK date=2026-11-30 status=generated md=...\reports\2026-11-30.md mail_sent=False
+```
+
+## 库与产物核对
+
+```
+daily_reports : 2026-11-30 / status=generated / attempts=1
+scheduler_runs: id=1 / mode=nightly / status=success
+check_health  : alert=False / 正常 / last_success_at=2026-11-30T16:32:05
+backups       : puppy_20261130_163207031438_nightly.db
+reports       : 2026-11-30.md
+```
+
+结论：真实路径全通，且 mode=nightly 的成功记录正确解除了死人开关（干跑则不会）。
