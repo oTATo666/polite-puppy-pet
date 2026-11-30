@@ -435,3 +435,44 @@ def test_import_does_not_touch_puppy_agent(tmp_path, src_gif):
     _build_valid_pack(tmp_path, src_gif)
     after = {str(p.relative_to(agent_dir)): hashlib.sha256(p.read_bytes()).hexdigest() for p in agent_dir.rglob("*") if p.is_file()}
     assert before == after
+
+# ---------- 材料包布局兼容（扁平 / 规范） ----------
+
+def test_locate_sprite_map_accepts_both_layouts(tmp_path):
+    """材料包有两种合法布局：SPRITE_MAP.json 在根目录，或在 01_新立绘原始动图/ 下。
+
+    导入器必须都能找到，否则用户按材料包 README 的规范结构解压后，批量导入直接报错。
+    """
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    (flat / "SPRITE_MAP.json").write_text('{"sprites": []}', encoding="utf-8")
+    assert imp.locate_sprite_map(flat) == flat / "SPRITE_MAP.json"
+
+    nested = tmp_path / "nested"
+    (nested / "01_新立绘原始动图").mkdir(parents=True)
+    (nested / "01_新立绘原始动图" / "SPRITE_MAP.json").write_text('{"sprites": []}', encoding="utf-8")
+    assert imp.locate_sprite_map(nested) == nested / "01_新立绘原始动图" / "SPRITE_MAP.json"
+
+    with pytest.raises(imp.SpriteImportError):
+        imp.locate_sprite_map(tmp_path / "empty")
+
+
+# ---------- 材料包布局兼容（扁平 / 规范） ----------
+
+def test_locate_sprite_map_accepts_both_layouts(tmp_path):
+    """材料包有两种合法布局：SPRITE_MAP.json 在根目录，或在 01_新立绘原始动图/ 下。
+
+    导入器必须都能找到，否则用户按材料包 README 的规范结构解压后，批量导入直接报错。
+    """
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    (flat / "SPRITE_MAP.json").write_text('{"sprites": []}', encoding="utf-8")
+    assert imp.locate_sprite_map(flat) == flat / "SPRITE_MAP.json"
+
+    nested = tmp_path / "nested"
+    (nested / "01_新立绘原始动图").mkdir(parents=True)
+    (nested / "01_新立绘原始动图" / "SPRITE_MAP.json").write_text('{"sprites": []}', encoding="utf-8")
+    assert imp.locate_sprite_map(nested) == nested / "01_新立绘原始动图" / "SPRITE_MAP.json"
+
+    with pytest.raises(imp.SpriteImportError):
+        imp.locate_sprite_map(tmp_path / "empty")

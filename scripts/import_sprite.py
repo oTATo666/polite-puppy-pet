@@ -30,6 +30,20 @@ WORKSPACE_ROOT = REPO_ROOT.parent
 DEFAULT_MATERIALS = Path(os.environ.get("PPN_MATERIALS_DIR") or (WORKSPACE_ROOT / "materials"))
 MODELS_DIR = WORKSPACE_ROOT / "tools" / "models"
 
+# 材料包有两种合法布局：扁平（SPRITE_MAP.json 在根）与规范（在 01_新立绘原始动图/ 下）
+MATERIAL_SUBDIRS = ("", "01_新立绘原始动图")
+
+
+def locate_sprite_map(materials_dir: Path) -> Path:
+    """定位 SPRITE_MAP.json，兼容扁平与规范两种材料包布局。"""
+    for sub in MATERIAL_SUBDIRS:
+        cand = (materials_dir / sub / "SPRITE_MAP.json") if sub else (materials_dir / "SPRITE_MAP.json")
+        if cand.is_file():
+            return cand
+    raise SpriteImportError(
+        f"未找到 SPRITE_MAP.json（已尝试根目录与 {'/'.join(s for s in MATERIAL_SUBDIRS if s)}）：{materials_dir}"
+    )
+
 
 class SpriteImportError(RuntimeError):
     pass
@@ -354,7 +368,9 @@ def import_batch(
     lossless: bool = True,
     also_gif: bool = False,
 ) -> list[dict]:
-    sprite_map = json.loads((materials_dir / "SPRITE_MAP.json").read_text(encoding="utf-8"))
+    map_path = locate_sprite_map(materials_dir)
+    sprite_map = json.loads(map_path.read_text(encoding="utf-8"))
+    sprite_base = map_path.parent  # 素材与该 map 同目录
     effective_model = resolve_batch_model(sprite_map, model)
     results = []
     form_files: dict[str, str] = {}
@@ -362,7 +378,7 @@ def import_batch(
     anchors: dict[str, float] = {}
     for sprite in sprite_map["sprites"]:
         info = import_sprite(
-            materials_dir / sprite["file"],
+            sprite_base / sprite["file"],
             pack_dir,
             sprite["target_webp"],
             model=effective_model,
