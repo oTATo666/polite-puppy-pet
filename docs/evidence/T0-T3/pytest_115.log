@@ -1,7 +1,7 @@
 ============================= test session starts =============================
-platform win32 -- Python 3.10.11, pytest-9.2.0, pluggy-1.7.0 -- E:\polite_puppy_next\.venv\Scripts\python.exe
+platform win32 -- Python 3.10.11, pytest-9.2.0, pluggy-1.7.0 -- E:\ppn_workspace\repo\.venv\Scripts\python.exe
 cachedir: .pytest_cache
-rootdir: E:\polite_puppy_next
+rootdir: E:\ppn_workspace\repo
 collecting ... collected 115 items
 
 tests/test_t0_foundation.py::test_env_var_overrides_data_dir PASSED      [  0%]
@@ -118,6 +118,4 @@ tests/test_t3_verifier.py::test_dry_run_then_formal_not_polluted PASSED  [ 96%]
 tests/test_t3_verifier.py::test_cli_verify_trusted_exit_0 PASSED         [ 97%]
 tests/test_t3_verifier.py::test_cli_verify_mismatch_exit_1 PASSED        [ 98%]
 tests/test_t3_verifier.py::test_cli_now_flag_removed PASSED              [ 99%]
-tests/test_t3_verifier.py::test_profile_seeded_to_user_data PASSED       [100%]
-
-============================ 115 passed in 25.60s =============================
+tests/test_t3_verifier.py::test_profile_seeded_to_user_data PASSED       [100%][safe-delete][SAFE_DELETE_BULK_CONFIRM_REQUIRED] {"count":1776,"threshold":50,"scope":"turn","targets":["\\\\?\\C:\\Users\\Na-Liu-PC2\\AppData\\Local\\Temp\\pytest-of-Na-Liu-PC2\\garbage-b13a4504-4d85-4642-ad71-9e5bbe5c879e"],"targetCount":1}

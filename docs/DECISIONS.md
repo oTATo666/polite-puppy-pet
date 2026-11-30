@@ -22,6 +22,20 @@
 
 ---
 
+## ADR-002 · 工作区统一迁至 `E:\ppn_workspace`（去绝对路径硬编码）
+
+- **状态**：已执行（2026-11-30）
+- **背景**：迁移前工作物散落在 4 个平级目录（`E:\polite_puppy_next`、`_tools`、`_materials`、`_backup`）+ 桌面 + `E:\tmp`，并存在 1 处代码硬编码绝对路径（`scripts/import_sprite.py` 的 `DEFAULT_MATERIALS`）。
+- **决策**：
+  1. 统一为单一工作区 `<workspace>/{repo,materials,tools,backup,artifacts,user_data}`。
+  2. `DEFAULT_MATERIALS` 改为相对工作区推导（`REPO_ROOT.parent/materials`），支持 `PPN_MATERIALS_DIR` 覆盖；**代码内不再出现任何绝对路径**。
+  3. 新增 `_ensure_model_home()`：权重存在时自动把 `U2NET_HOME` 指向 `<workspace>/tools/models`，消除"权重放错位置 → rembg 静默重下 176MB"的坑。
+  4. 运行期数据由 `%LOCALAPPDATA%\PolitePuppyNext` 迁入 `<workspace>/user_data`（命中 `paths.py` 的"同级 user_data 优先"规则），旧目录保留改名不删除。
+- **影响**：HEAD 由 `c444a84` 前进一个提交；`t3-stop-loss` tag 仍指向 `1b68df4`，历史边界不变。
+- **验证**：迁移后全量 `pytest` 115 passed；工具 venv 迁移后可正常 `import rembg`。
+
+---
+
 ## 已锁定决策（不再追问）
 
 - **safety.py 冻结**：`puppy_agent/core/safety.py` SHA-256 `f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa152e41`（13,838 B），冻结禁改；任何修改须先经工单批准并更新 `FROZEN_SHA256.json`。

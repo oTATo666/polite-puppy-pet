@@ -25,7 +25,10 @@ FORBIDDEN_MODELS = frozenset({"bria-rmbg"})
 BBOX_PAD = 4
 ALPHA_BBOX_THRESHOLD = 8
 
-DEFAULT_MATERIALS = Path(r"E:/polite_puppy_next_materials")
+# 工作区布局：<workspace>/repo、<workspace>/materials、<workspace>/tools/models
+WORKSPACE_ROOT = REPO_ROOT.parent
+DEFAULT_MATERIALS = Path(os.environ.get("PPN_MATERIALS_DIR") or (WORKSPACE_ROOT / "materials"))
+MODELS_DIR = WORKSPACE_ROOT / "tools" / "models"
 
 
 class SpriteImportError(RuntimeError):
@@ -75,13 +78,25 @@ def extract_gif_frames(path: Path) -> tuple[list[Image.Image], list[int]]:
     return frames, durations
 
 
+def _ensure_model_home() -> None:
+    """把 U2NET_HOME 指到工作区内的权重目录，避免 rembg 去 ~/.u2net 重新下载 176MB。
+
+    rembg 只认 U2NET_HOME（默认 ~/.u2net），不认自定义 models 目录；这里仅在
+    权重确实存在时才设置，找不到就保持默认，让 rembg 自行报错而不是静默拉网。
+    """
+    target = MODELS_DIR / f"{DEFAULT_MODEL}.onnx"
+    if target.is_file() and not os.environ.get("U2NET_HOME"):
+        os.environ["U2NET_HOME"] = str(MODELS_DIR)
+
+
 def make_rembg_remover(model: str = DEFAULT_MODEL) -> Callable[[Image.Image], Image.Image]:
     check_model_allowed(model)
+    _ensure_model_home()
     try:
         from rembg import new_session, remove
     except ImportError as exc:
         raise SpriteImportError(
-            "rembg 未安装：请在独立工具 venv (E:/polite_puppy_next_tools/.venv-sprite) 中运行本脚本"
+            "rembg 未安装：请在独立工具 venv (<workspace>/tools/.venv-sprite) 中运行本脚本"
         ) from exc
     session = new_session(model)
 
