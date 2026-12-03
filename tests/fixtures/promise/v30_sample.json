@@ -1,0 +1,29 @@
+{
+  "healthz": {"ok": true, "protocol_version": "3.0.0"},
+  "snapshot": {
+    "approvals": [
+      {
+        "id": "v3-app-9",
+        "kind": "deploy_preview",
+        "target": "/srv/work/demo_release",
+        "risk": "R1",
+        "hash": "998877665544",
+        "expires_at": "2026-12-03T20:00:00",
+        "status": "pending"
+      }
+    ],
+    "quota": {
+      "summary": "正常（12%）",
+      "severity": "green",
+      "has_estimated": false,
+      "tokens_today": 34000,
+      "cost_usd_today": 0.08
+    },
+    "tasks": {
+      "active": [],
+      "recent": [
+        {"id": "v3-t1", "name": "回归扫描", "status": "done", "ts": "2026-12-03T13:10:00"}
+      ]
+    }
+  }
+}

@@ -14,13 +14,14 @@ from __future__ import annotations
 import base64
 import json
 import re
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
 from app.archaeology import store as arch_store
-from app.assistant import health, nightly, verifier
+from app.assistant import health, nightly, notify as sys_notify, verifier
 from app.audio.mci_player import MciSongPlayer
 from app.commitments import store as commit_store
 from app.core import config, db, paths
@@ -30,6 +31,10 @@ from app.pet_shell.chat_engine import ChatEngine
 from app.pet_shell.shell import GuiProbe, PetShell
 from app.pet_shell.skin_validator import validate_skin_pack
 from app.pet_shell.voice_player import VoicePlayer
+from app.promise_bridge.client import PromiseClient
+from app.promise_bridge.contract import UnsafeExternalUrlError, validate_external_url
+from app.promise_bridge.notify import PromiseNotifier
+from app.promise_bridge.poller import PromisePoller
 
 PET_SIZE_PRESETS: dict[str, int] = {"small": 180, "medium": 220, "large": 280}
 DEFAULT_PET_SIZE_PRESET = "medium"
@@ -69,9 +74,11 @@ class PetBridge:
         on_pick_zip: Callable[[], str | None] | None = None,
         on_pet_resize: Callable[[int], None] | None = None,
         on_pet_bubble: Callable[[str], None] | None = None,
+        on_open_url: Callable[[str], bool] | None = None,
         chat_engine: ChatEngine | None = None,
         voice_player: VoicePlayer | None = None,
         audio_player: MciSongPlayer | None = None,
+        promise_poller: PromisePoller | None = None,
     ) -> None:
         self.data_dir = paths.ensure_data_dir(Path(data_dir) if data_dir else None)
         self.cfg_path = paths.config_path(self.data_dir)
@@ -101,6 +108,7 @@ class PetBridge:
         self._on_pick_zip = on_pick_zip
         self._on_pet_resize = on_pet_resize
         self._on_pet_bubble = on_pet_bubble
+        self._on_open_url = on_open_url
 
         # 确保数据库已初始化
         conn = db.init_db(self.db_file)
@@ -110,6 +118,8 @@ class PetBridge:
         voice_muted = bool(self.cfg.get("voice", {}).get("muted", False))
         self.voice = voice_player or VoicePlayer(self.data_dir, muted=voice_muted)
         self.audio = audio_player or MciSongPlayer(self.data_dir)
+        # AG-4a：promise.enabled 默认 False，构造时不启线程不发网络请求
+        self._promise_poller: PromisePoller | None = promise_poller
 
     # ---------- 内部辅助 ----------
     def _load_cfg(self) -> dict[str, Any]:
@@ -523,6 +533,98 @@ class PetBridge:
             except Exception:  # noqa: BLE001
                 pass
         return res
+
+    # ---------- AG-4a 诺言只读协同桥（enabled 默认 False，零线程零网络） ----------
+    def _build_promise_poller(self) -> PromisePoller:
+        p_cfg = self.cfg.get("promise", {})
+        client = PromiseClient(
+            base_url=str(p_cfg.get("base_url") or "http://127.0.0.1:7100"),
+            connect_timeout_s=float(p_cfg.get("connect_timeout_s", 1.5)),
+            read_timeout_s=float(p_cfg.get("read_timeout_s", 3.0)),
+        )
+        notifier = PromiseNotifier(
+            merge_window_s=float(p_cfg.get("notify_merge_s", 10)),
+            cooldown_s=float(p_cfg.get("notify_cooldown_s", 300)),
+            daily_cap=int(p_cfg.get("notify_daily_cap", 20)),
+            respect_fullscreen=bool(p_cfg.get("respect_fullscreen", True)),
+            on_bubble=self._on_pet_bubble,
+            on_toast=sys_notify.notify,
+        )
+        return PromisePoller(
+            client,
+            notifier=notifier,
+            active_interval_s=float(p_cfg.get("poll_active_s", 8)),
+            idle_interval_s=float(p_cfg.get("poll_idle_s", 30)),
+        )
+
+    def start_promise_poller(self) -> bool:
+        """仅当 config.json -> promise.enabled 为 True 时启动只读轮询线程。"""
+        self.cfg = self._load_cfg()
+        if not bool(self.cfg.get("promise", {}).get("enabled", False)):
+            return False
+        if self._promise_poller is None:
+            self._promise_poller = self._build_promise_poller()
+        return self._promise_poller.start()
+
+    def stop_promise_poller(self, timeout: float = 1.0) -> bool:
+        poller = self._promise_poller
+        if poller is None:
+            return True
+        return poller.stop(timeout=timeout)
+
+    def promise_status(self) -> dict[str, Any]:
+        self.cfg = self._load_cfg()
+        p_cfg = self.cfg.get("promise", {})
+        enabled = bool(p_cfg.get("enabled", False))
+        web_url = str(p_cfg.get("web_url") or "https://37nbt48zmo8efo7jnqv.traesite.cn/")
+        base_url = str(p_cfg.get("base_url") or "http://127.0.0.1:7100")
+        if not enabled or self._promise_poller is None:
+            return {
+                "enabled": enabled,
+                "running": False,
+                "state": "disabled" if not enabled else "offline",
+                "base_url": base_url,
+                "web_url": web_url,
+                "snapshot": None,
+            }
+        st = self._promise_poller.status_dict()
+        st["enabled"] = enabled
+        st["web_url"] = web_url
+        return st
+
+    def promise_snapshot(self) -> dict[str, Any] | None:
+        return self.promise_status().get("snapshot")
+
+    def promise_refresh(self) -> dict[str, Any]:
+        self.cfg = self._load_cfg()
+        if not bool(self.cfg.get("promise", {}).get("enabled", False)):
+            return {"ok": False, "reason": "disabled", "status": self.promise_status()}
+        if self._promise_poller is None:
+            self._promise_poller = self._build_promise_poller()
+        self._promise_poller.trigger_refresh()
+        return {"ok": True, "status": self.promise_status()}
+
+    def promise_set_enabled(self, enabled: bool) -> dict[str, Any]:
+        flag = bool(enabled)
+        self.cfg = self._load_cfg()
+        self.cfg.setdefault("promise", {})["enabled"] = flag
+        config.save_config(self.cfg_path, self.cfg)
+        if flag:
+            self.start_promise_poller()
+        else:
+            self.stop_promise_poller(timeout=1.0)
+        return {"ok": True, "enabled": flag, "status": self.promise_status()}
+
+    def promise_open_workbench(self, url: str | None = None) -> dict[str, Any]:
+        self.cfg = self._load_cfg()
+        target = str(url) if url else str(self.cfg.get("promise", {}).get("web_url") or "")
+        try:
+            safe_url = validate_external_url(target)
+        except UnsafeExternalUrlError as exc:
+            return {"ok": False, "error": str(exc)}
+        opener = self._on_open_url or webbrowser.open
+        opener(safe_url)
+        return {"ok": True, "url": safe_url}
 
     # ---------- 对话聊天（千逐三态灵魂 + 技能 + 语音） ----------
     def chat_bootstrap(self, session_id: int | None = None) -> dict[str, Any]:

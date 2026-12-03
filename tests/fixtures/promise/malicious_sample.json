@@ -1,0 +1,25 @@
+{
+  "healthz": {"ok": true, "version": "9.9.9-unknown"},
+  "pending_cards": {
+    "cards": [
+      {
+        "confirm_id": "xss-1\u0000\u0007",
+        "action": "<img src=x onerror=alert(1)>",
+        "target_path_or_command": "<script>alert('xss')</script> " ,
+        "risk_label": "R2",
+        "summary_sha256": "deadbeef1234",
+        "status": "pending"
+      }
+    ]
+  },
+  "quota": {
+    "pill_summary": "<svg onload=alert(1)>超长提示",
+    "pill_severity": "red"
+  },
+  "tasks": {
+    "active_tasks": [
+      {"task_id": "bad-1", "title": "<b>注入任务</b>\u0000", "status": "running"}
+    ],
+    "recent_tasks": []
+  }
+}

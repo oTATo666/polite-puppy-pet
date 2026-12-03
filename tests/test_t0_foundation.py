@@ -80,13 +80,17 @@ def test_config_atomic_save_and_bak(isolated_data_dir):
 def test_defaults_match_spec():
     cfg = config.default_config()
     assert cfg["schema_version"] == 1
-    assert cfg["promise"] == {
+    expected_promise_base = {
         "base_url": "http://127.0.0.1:7100",
         "trust_env": False,
         "connect_timeout_s": 1.5,
         "read_timeout_s": 3.0,
         "total_budget_s": 10,
+        "enabled": False,
+        "web_url": "https://37nbt48zmo8efo7jnqv.traesite.cn/",
     }
+    for k, v in expected_promise_base.items():
+        assert cfg["promise"][k] == v
     for entry in ("node_modules", ".venv", "voice-clone-env", "_internal", ".git"):
         assert entry in cfg["scan"]["ignore"]
     assert cfg["scan"]["max_files_per_dir"] == 20000

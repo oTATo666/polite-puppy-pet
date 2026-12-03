@@ -131,6 +131,7 @@
       <button class="tab" data-tab="verify">验收台（A）</button>
       <button class="tab" data-tab="archaeology">版本谱系（B）</button>
       <button class="tab" data-tab="commitments">承诺账本（C）</button>
+      <button class="tab" data-tab="promise">诺言协同</button>
       <button class="tab" data-tab="appearance">外观与设置</button>
     </div>
     <span id="health-badge" class="badge warn">加载中…</span>
@@ -235,6 +236,50 @@
       </div>
     </section>
 
+    <!-- 4.5 诺言协同（AG-4a 只读感知；配对/急停/派单仅置灰占位） -->
+    <section class="pane" id="pane-promise">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;">
+          <div>
+            <h3 style="margin-bottom:4px;">诺言协同（只读感知 · AG-4a）</h3>
+            <div class="muted" id="promise-meta">加载中…</div>
+          </div>
+          <span id="promise-conn-badge" class="badge warn">已关闭</span>
+        </div>
+        <div class="row" style="margin-top:10px; justify-content:space-between;">
+          <label class="row" style="cursor:pointer;">
+            <input type="checkbox" id="chk-promise-enabled" />
+            <span>启用本地只读感知（写回 config.json）</span>
+          </label>
+          <div class="row">
+            <button class="btn" id="btn-promise-refresh">立即刷新</button>
+            <button class="btn primary" id="btn-promise-open-web">打开线上诺言工作台 ↗</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>AI 额度摘要（只读）</h3>
+        <div id="promise-quota" class="muted">加载中…</div>
+      </div>
+      <div class="card">
+        <h3>待审批卡片（只读 · 不可在桌宠内审批）</h3>
+        <div id="promise-approvals" class="muted">加载中…</div>
+      </div>
+      <div class="card">
+        <h3>实时与近期任务（只读）</h3>
+        <div id="promise-tasks" class="muted">加载中…</div>
+      </div>
+      <div class="card">
+        <h3>写操作预留区（AG-4b / AG-4c 阶段启用）</h3>
+        <div class="row">
+          <button class="btn" disabled title="AG-4a 仅只读感知，配对授权将于 AG-4b 阶段开放">设备配对（AG-4b 预留）</button>
+          <button class="btn" disabled title="AG-4a 仅只读感知，远程急停将于 AG-4b 阶段开放">紧急停止（AG-4b 预留）</button>
+          <button class="btn" disabled title="AG-4a 仅只读感知，跨端派单将于 AG-4c 阶段开放">快捷派单（AG-4c 预留）</button>
+        </div>
+        <div class="muted" style="margin-top:8px;">当前为 AG-4a 只读感知阶段，所有审批与写操作请前往诺言工作台处理。</div>
+      </div>
+    </section>
+
     <!-- 5. 外观与设置 -->
     <section class="pane" id="pane-appearance">
       <div class="card">
@@ -304,6 +349,7 @@
     }
   });
   const api = () => (window.pywebview && window.pywebview.api) ? window.pywebview.api : httpApiProxy;
+  window.__ppnApi = api;
   const isDrawerMode = new URLSearchParams(window.location.search).get("mode") === "drawer";
   let activeSessionId = null;
   let slashCommands = [];
@@ -322,6 +368,7 @@
     else if (tab === "verify") loadVerifications();
     else if (tab === "archaeology") loadArchaeology();
     else if (tab === "commitments") loadCommitments();
+    else if (tab === "promise") window.__ppnLoadPromiseTab && window.__ppnLoadPromiseTab();
     else if (tab === "appearance") loadAppearance();
   }
   window.__ppnSwitchTab = switchTab;
@@ -728,5 +775,6 @@
   if (isDrawerMode || (window.pywebview && window.pywebview.api)) bootPanel();
 })();
 </script>
+<script src="promise_tab.js"></script>
 </body>
 </html>

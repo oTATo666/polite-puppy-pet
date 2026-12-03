@@ -79,6 +79,11 @@ ALLOWED_BRIDGE_METHODS: frozenset[str] = frozenset({
     "pause_song",
     "resume_song",
     "stop_song",
+    "promise_status",
+    "promise_snapshot",
+    "promise_refresh",
+    "promise_set_enabled",
+    "promise_open_workbench",
 })
 
 
@@ -305,7 +310,7 @@ class GuiRuntime:
             win.restore()
             self._panel_visible = True
             if self._legacy_mode:
-                if tab in ("today", "verify", "archaeology", "commitments", "appearance"):
+                if tab in ("today", "verify", "archaeology", "commitments", "appearance", "promise"):
                     safe_tab = json.dumps(str(tab))
                     win.evaluate_js(f"window.__ppnOpenDrawer && window.__ppnOpenDrawer({safe_tab})")
                 elif tab == "chat":
@@ -542,10 +547,14 @@ class GuiRuntime:
                 return
             self._exiting = True
         self.logger.info("GUI 正在优雅退出...")
-        # 0. 先停止外置曲库播放（释放 MCI 句柄）
+        # 0. 先停止外置曲库播放与诺言只读轮询（释放 MCI 句柄并 1s 内回收轮询线程）
         if self.bridge is not None:
             try:
                 self.bridge.stop_song()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self.bridge.stop_promise_poller(timeout=1.0)
             except Exception:  # noqa: BLE001
                 pass
         # 1. 注销 Win32 热键
@@ -706,6 +715,8 @@ class GuiRuntime:
             self._start_tray()
             if self.shell.hotkey.hotkey:
                 self._hotkey_listener.start(self.shell.hotkey.hotkey, self.toggle_panel)
+            if self.bridge is not None:
+                self.bridge.start_promise_poller()
 
         try:
             webview.start(_after_start, gui="edgechromium")
