@@ -392,6 +392,12 @@ def _level_inner(zf, name_index, evidence, profile, limits, deadline, result) ->
         raise VerifyError(f"内层源码包损坏: {type(exc).__name__}") from exc
     with inner_zf:
         inner_infos = _safety_scan(inner_zf, limits, deadline)
+        # 坏样本 #23 守卫：当前已处第 2 层 zip，若内层仍含 .zip（深度 > max_depth），立即停止递归并告警
+        deeper_zips = [i.filename for i in inner_infos if not i.is_dir() and i.filename.lower().endswith(".zip")]
+        if deeper_zips and limits["max_depth"] <= 2:
+            result["warnings"].append(
+                f"嵌套 zip 深度超过上限（max_depth={limits['max_depth']}），已停止递归展开：{deeper_zips[0]}"
+            )
         inner_index = {_norm_path(i.filename): i.filename for i in inner_infos if not i.is_dir()}
         inner_bases = _bases(inner_index)
         matched = total = 0
