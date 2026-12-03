@@ -1,0 +1,562 @@
+"""GUI Bridge API：无头可测的后端桥接层，供 pywebview 双窗 JS 调用。
+
+职责：
+- 皮肤热替换 / 单形态混搭 / 拖入导入，并原子持久化到 config.json 的 skin 段；
+- 以 data: URI 或本地回环 URL 安全提供皮肤图帧（杜绝中文路径裸 file:// 问题）；
+- 今日与日报（读取最新日报、置 read_in_pet=1、check_health 自监控、触发干跑预览）；
+- 验收台 A（直调 verifier.verify_package 与查询历史）；
+- 版本谱系 B（查询 archive_ledger 批次）；
+- 承诺账本 C（查询/更新 commitments 状态）；
+- 窗口显隐/重置/退出等动作通过回调注入，无头测试下安全 no-op。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import quote
+
+from app.archaeology import store as arch_store
+from app.assistant import health, nightly, verifier
+from app.commitments import store as commit_store
+from app.core import config, db, paths
+from app.core.db import write_tx
+from app.pet_shell import geometry as geo
+from app.pet_shell.chat_engine import ChatEngine
+from app.pet_shell.shell import GuiProbe, PetShell
+from app.pet_shell.skin_validator import validate_skin_pack
+from app.pet_shell.voice_player import VoicePlayer
+
+PET_SIZE_PRESETS: dict[str, int] = {"small": 180, "medium": 220, "large": 280}
+DEFAULT_PET_SIZE_PRESET = "medium"
+
+_FORMAL_REPORT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.md$")
+_PREVIEW_REPORT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_preview\.md$")
+_FAILED_REPORT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_FAILED\.md$")
+
+_MIME_BY_SUFFIX = {
+    ".webp": "image/webp",
+    ".png": "image/png",
+    ".gif": "image/gif",
+}
+
+FORM_LABELS = {
+    "academy": "时迁（学园）",
+    "miko": "玖曦（巫女）",
+    "slugger": "妙然（元气）",
+}
+
+
+class PetBridge:
+    """暴露给 pywebview `js_api` 的桥接对象，所有方法返回纯 JSON 可序列化数据。"""
+
+    def __init__(
+        self,
+        data_dir: Path | str | None = None,
+        *,
+        shell: PetShell | None = None,
+        asset_base_url: str | None = None,
+        on_open_panel: Callable[[str | None], None] | None = None,
+        on_hide_panel: Callable[[], None] | None = None,
+        on_toggle_pet: Callable[[], None] | None = None,
+        on_reset_windows: Callable[[], None] | None = None,
+        on_quit: Callable[[], None] | None = None,
+        on_skin_changed: Callable[[dict[str, Any]], None] | None = None,
+        on_pick_zip: Callable[[], str | None] | None = None,
+        on_pet_resize: Callable[[int], None] | None = None,
+        chat_engine: ChatEngine | None = None,
+        voice_player: VoicePlayer | None = None,
+    ) -> None:
+        self.data_dir = paths.ensure_data_dir(Path(data_dir) if data_dir else None)
+        self.cfg_path = paths.config_path(self.data_dir)
+        self.db_file = paths.db_path(self.data_dir)
+        self.cfg = self._load_cfg()
+        self.asset_base_url = asset_base_url.rstrip("/") if asset_base_url else None
+
+        skin_cfg = self.cfg.get("skin", {})
+        if shell is not None:
+            self.shell = shell
+        else:
+            self.shell = PetShell(
+                self.data_dir / "skins",
+                requested_hotkey=self.cfg.get("hotkeys", {}).get("command_bar"),
+                active_pack=skin_cfg.get("active_pack"),
+                overrides=skin_cfg.get("overrides"),
+                gui=GuiProbe(webview=False, tray=False),
+            )
+
+        self.activity: str = "idle"
+        self._on_open_panel = on_open_panel
+        self._on_hide_panel = on_hide_panel
+        self._on_toggle_pet = on_toggle_pet
+        self._on_reset_windows = on_reset_windows
+        self._on_quit = on_quit
+        self._on_skin_changed = on_skin_changed
+        self._on_pick_zip = on_pick_zip
+        self._on_pet_resize = on_pet_resize
+
+        # 确保数据库已初始化
+        conn = db.init_db(self.db_file)
+        conn.close()
+
+        self.chat = chat_engine or ChatEngine(self.data_dir)
+        voice_muted = bool(self.cfg.get("voice", {}).get("muted", False))
+        self.voice = voice_player or VoicePlayer(self.data_dir, muted=voice_muted)
+
+    # ---------- 内部辅助 ----------
+    def _load_cfg(self) -> dict[str, Any]:
+        cfg = config.load_config(self.cfg_path)
+        if not self.cfg_path.exists():
+            config.save_config(self.cfg_path, cfg)
+        return cfg
+
+    def _persist_skin_cfg(self) -> None:
+        self.cfg = self._load_cfg()
+        skin_sec = self.cfg.setdefault("skin", {})
+        exported = self.shell.skin.export_config()
+        if exported.get("active_pack"):
+            skin_sec["active_pack"] = exported["active_pack"]
+        skin_sec["overrides"] = exported.get("overrides", {})
+        config.save_config(self.cfg_path, self.cfg)
+
+    def _frame_url_or_data_uri(self, path: Path | None) -> str:
+        if path is None or not path.is_file():
+            return ""
+        # 优先走本地回环静态路由（避免大图重复 base64）；无静态路由时降级为 data: URI
+        if self.asset_base_url:
+            try:
+                rel = path.resolve().relative_to((self.data_dir / "skins").resolve())
+                encoded = "/".join(quote(part) for part in rel.parts)
+                return f"{self.asset_base_url}/skins/{encoded}"
+            except ValueError:
+                pass
+        return self.encode_data_uri(path)
+
+    @staticmethod
+    def encode_data_uri(path: Path) -> str:
+        mime = _MIME_BY_SUFFIX.get(path.suffix.lower(), "application/octet-stream")
+        raw = path.read_bytes()
+        b64 = base64.b64encode(raw).decode("ascii")
+        return f"data:{mime};base64,{b64}"
+
+    def _notify_skin_changed(self) -> None:
+        if self._on_skin_changed:
+            try:
+                self._on_skin_changed(self.get_state())
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ---------- 外观与状态 ----------
+    def get_state(self) -> dict[str, Any]:
+        """返回当前皮肤、形态、帧资源地址（本地回环 URL 或 data: URI）、热键与健康状态。"""
+        frame_path = self.shell.current_frame(self.activity)
+        form = self.shell.skin.active_form or "academy"
+        pack_id = self.shell.skin.form_pack(form)
+        spec = None
+        if pack_id and pack_id in self.shell.skin.packs:
+            spec = self.shell.skin.packs[pack_id].forms.get(form)
+        preset = str(self.cfg.get("pet_window", {}).get("size_preset") or DEFAULT_PET_SIZE_PRESET)
+        if preset not in PET_SIZE_PRESETS:
+            preset = DEFAULT_PET_SIZE_PRESET
+        return {
+            "active_pack": self.shell.skin.active_pack,
+            "active_form": form,
+            "activity": self.activity,
+            "effective_pack": pack_id,
+            "overrides": dict(self.shell.skin.overrides),
+            "frame_src": self._frame_url_or_data_uri(frame_path),
+            "frame_name": frame_path.name if frame_path else "",
+            "canvas": list(spec.canvas) if spec and spec.canvas else None,
+            "scale": spec.scale if spec else 1.0,
+            "anchor_y": spec.anchor_y if spec else 1.0,
+            "hotkey": self.shell.hotkey.hotkey,
+            "hotkey_degraded": self.shell.hotkey.degraded,
+            "pet_size_preset": preset,
+            "pet_size_px": PET_SIZE_PRESETS[preset],
+            "pet_size_presets": dict(PET_SIZE_PRESETS),
+            "voice": self.voice.info(),
+            "role_name": self.chat.role_profile(form).get("name", form),
+            "warnings": list(self.shell.skin.warnings[-5:]),
+            "health": self.get_health(),
+        }
+
+    def get_frame_data_uri(self, form: str | None = None, kind: str | None = None) -> str:
+        """显式返回 data: URI（不依赖裸 file://，中文路径 100% 兼容）。"""
+        path = self.shell.skin.resolve(form=form, kind=kind or self.activity)
+        if path is None or not path.is_file():
+            return ""
+        return self.encode_data_uri(path)
+
+    def list_skins(self) -> dict[str, Any]:
+        """列出全部已装载皮肤包及其形态，供外观页展示与切换。"""
+        packs_out = []
+        for pid, info in sorted(self.shell.skin.packs.items()):
+            packs_out.append({
+                "pack_id": pid,
+                "display_name": info.display_name,
+                "forms": sorted(info.forms.keys()),
+                "render_mode": info.render_mode,
+            })
+        return {
+            "packs": packs_out,
+            "active_pack": self.shell.skin.active_pack,
+            "active_form": self.shell.skin.active_form,
+            "overrides": dict(self.shell.skin.overrides),
+            "form_labels": dict(FORM_LABELS),
+        }
+
+    def switch_skin(self, pack_id: str) -> dict[str, Any]:
+        ok = self.shell.switch_skin(str(pack_id))
+        if ok:
+            self._persist_skin_cfg()
+            self._notify_skin_changed()
+        return {"ok": ok, "state": self.get_state()}
+
+    def set_form(self, form: str) -> dict[str, Any]:
+        ok = self.shell.skin.set_form(str(form))
+        if ok:
+            self._notify_skin_changed()
+        return {"ok": ok, "state": self.get_state()}
+
+    def set_activity(self, kind: str) -> dict[str, Any]:
+        if kind not in ("idle", "working"):
+            return {"ok": False, "error": f"非法动作状态：{kind}"}
+        self.activity = kind
+        self._notify_skin_changed()
+        return {"ok": True, "state": self.get_state()}
+
+    def mix_form(self, form: str, pack_id: str) -> dict[str, Any]:
+        ok = self.shell.mix_form(str(form), str(pack_id))
+        if ok:
+            self._persist_skin_cfg()
+            self._notify_skin_changed()
+        return {"ok": ok, "state": self.get_state()}
+
+    def clear_mix(self, form: str) -> dict[str, Any]:
+        self.shell.skin.clear_mix(str(form))
+        self._persist_skin_cfg()
+        self._notify_skin_changed()
+        return {"ok": True, "state": self.get_state()}
+
+    def import_skin_dir(self, dir_path: str, replace: bool = False) -> dict[str, Any]:
+        src = Path(dir_path)
+        val = validate_skin_pack(src)
+        if not val.ok:
+            return {"ok": False, "errors": val.errors, "warnings": val.warnings}
+        pack_id = self.shell.skin.import_pack(src, replace=replace)
+        if not pack_id:
+            return {"ok": False, "errors": self.shell.skin.warnings[-2:]}
+        return {"ok": True, "pack_id": pack_id, "skins": self.list_skins()}
+
+    # ---------- 今日与日报 ----------
+    def get_health(self) -> dict[str, Any]:
+        conn = db.init_db(self.db_file)
+        try:
+            return health.check_health(conn, self.cfg)
+        finally:
+            conn.close()
+
+    def list_reports(self, limit: int = 20) -> list[dict[str, Any]]:
+        reports_dir = self.data_dir / "reports"
+        if not reports_dir.is_dir():
+            return []
+        items: list[dict[str, Any]] = []
+        for p in sorted(reports_dir.glob("*.md"), reverse=True):
+            kind = "other"
+            date_str = p.stem
+            if m := _FORMAL_REPORT_RE.match(p.name):
+                kind, date_str = "formal", m.group(1)
+            elif m := _PREVIEW_REPORT_RE.match(p.name):
+                kind, date_str = "preview", m.group(1)
+            elif m := _FAILED_REPORT_RE.match(p.name):
+                kind, date_str = "failed", m.group(1)
+            items.append({
+                "name": p.name,
+                "date": date_str,
+                "kind": kind,
+                "size": p.stat().st_size,
+            })
+            if len(items) >= limit:
+                break
+        return items
+
+    def get_latest_report(self, mark_read: bool = True) -> dict[str, Any]:
+        """读取最新正式日报（无正式日报时回退最新预览）；正式日报置 read_in_pet=1。"""
+        items = self.list_reports(limit=50)
+        chosen = next((i for i in items if i["kind"] == "formal"), None) or (items[0] if items else None)
+        if not chosen:
+            return {
+                "found": False,
+                "name": "",
+                "date": "",
+                "kind": "none",
+                "content": "暂无日报记录，可点击「生成干跑预览」立即体验。",
+                "read_marked": False,
+                "health": self.get_health(),
+            }
+        md_file = self.data_dir / "reports" / chosen["name"]
+        content = md_file.read_text(encoding="utf-8", errors="replace")
+        read_marked = False
+        if mark_read and chosen["kind"] == "formal":
+            conn = db.init_db(self.db_file)
+            try:
+                with write_tx(conn):
+                    cur = conn.execute(
+                        "UPDATE daily_reports SET read_in_pet=1, updated_at=? WHERE report_date=?",
+                        (datetime.now().isoformat(timespec="seconds"), chosen["date"]),
+                    )
+                    read_marked = cur.rowcount > 0
+            finally:
+                conn.close()
+        return {
+            "found": True,
+            "name": chosen["name"],
+            "date": chosen["date"],
+            "kind": chosen["kind"],
+            "content": content,
+            "read_marked": read_marked,
+            "health": self.get_health(),
+        }
+
+    def run_dry_preview(self) -> dict[str, Any]:
+        """触发一次只读干跑预览（不发信、不写正式状态、不静音死人开关）。"""
+        self.cfg = self._load_cfg()
+        res = nightly.run_nightly(self.cfg, self.data_dir, dry_run=True)
+        return {
+            "ok": not res.get("failed"),
+            "report_date": res.get("report_date", ""),
+            "subject": res.get("subject", ""),
+            "markdown": res.get("markdown", ""),
+            "preview_path": res.get("preview_path", ""),
+            "health": self.get_health(),
+        }
+
+    # ---------- 验收台（A） ----------
+    def verify_file(self, file_path: str, profile: str = "promise_style") -> dict[str, Any]:
+        """对指定 .zip 交付包执行方向 A 只读流式验包（供拖放与验收台调用）。"""
+        target = Path(str(file_path).strip().strip('"'))
+        if not target.is_file():
+            return {"ok": False, "error": f"文件不存在：{target.name}"}
+        if target.suffix.lower() != ".zip":
+            return {"ok": False, "error": f"仅支持 .zip 交付包（当前：{target.suffix or '无后缀'}）"}
+        self.cfg = self._load_cfg()
+        res = verifier.verify_package(
+            target, self.cfg, profile_name=profile, data_dir=self.data_dir
+        )
+        return {"ok": True, "result": res}
+
+    def pick_and_verify_zip(self) -> dict[str, Any]:
+        """弹出系统文件选择框选 .zip 并验包（需要 GUI 回调支持）。"""
+        if not self._on_pick_zip:
+            return {"ok": False, "cancelled": True, "error": "当前为无头模式，请直接传入文件路径"}
+        chosen = self._on_pick_zip()
+        if not chosen:
+            return {"ok": False, "cancelled": True}
+        return self.verify_file(chosen)
+
+    def list_verifications(self, limit: int = 20) -> list[dict[str, Any]]:
+        conn = db.init_db(self.db_file)
+        try:
+            rows = conn.execute(
+                "SELECT id, package_path_tail, profile_id, verdict, level_reached,"
+                " differences_json, verified_at"
+                " FROM package_verifications ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            out = []
+            for r in rows:
+                item = dict(r)
+                try:
+                    diffs = json.loads(item.pop("differences_json") or "[]")
+                except json.JSONDecodeError:
+                    diffs = []
+                item["diff_count"] = len(diffs)
+                item["verdict_label"] = verifier.VERDICT_LABELS.get(item["verdict"], item["verdict"])
+                out.append(item)
+            return out
+        finally:
+            conn.close()
+
+    # ---------- 版本谱系（B） ----------
+    def list_archaeology(self, limit: int = 15) -> dict[str, Any]:
+        conn = db.init_db(self.db_file)
+        try:
+            batch_ids = arch_store.recent_batches(conn, limit=int(limit))
+            batches = [
+                {"batch_id": bid, "entries": arch_store.fetch_batch(conn, bid)}
+                for bid in batch_ids
+            ]
+            return {
+                "batches": batches,
+                "archive_root": self.cfg.get("archaeology", {}).get("archive_root", ""),
+                "min_age_days": self.cfg.get("archaeology", {}).get("min_age_days", 30),
+                "cross_drive": self.cfg.get("archaeology", {}).get("cross_drive", "block"),
+            }
+        finally:
+            conn.close()
+
+    # ---------- 承诺账本（C） ----------
+    def list_commitments(self, limit: int = 30) -> dict[str, Any]:
+        conn = db.init_db(self.db_file)
+        try:
+            now_iso = datetime.now().isoformat(timespec="seconds")
+            return {
+                "open": commit_store.list_open(conn, now_iso=now_iso, limit=int(limit)),
+                "counts": commit_store.count_by_status(conn),
+            }
+        finally:
+            conn.close()
+
+    def set_commitment_status(self, cid: int, status: str) -> dict[str, Any]:
+        conn = db.init_db(self.db_file)
+        try:
+            updated = commit_store.set_status(conn, int(cid), str(status))
+            return {"ok": updated > 0, "updated": updated}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        finally:
+            conn.close()
+
+    # ---------- 窗口几何记忆与控制 ----------
+    def save_window_rect(self, role: str, x: int, y: int, w: int, h: int) -> dict[str, Any]:
+        """记忆宠窗/伴随窗安全坐标到 config.json（经 geometry.keep_visible 兜底）。"""
+        if role not in ("pet", "panel"):
+            return {"ok": False, "error": f"非法窗口角色：{role}"}
+        rect = geo.keep_visible(geo.Rect(int(x), int(y), max(160, int(w)), max(160, int(h))), self.shell.monitors)
+        self.cfg = self._load_cfg()
+        win_sec = self.cfg.setdefault("window_state", {})
+        win_sec[role] = {"x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h}
+        config.save_config(self.cfg_path, self.cfg)
+        return {"ok": True, "rect": rect.as_tuple()}
+
+    def open_panel(self, tab: str | None = None) -> dict[str, Any]:
+        if self._on_open_panel:
+            self._on_open_panel(tab)
+        return {"ok": True, "tab": tab or "chat"}
+
+    def hide_panel(self) -> dict[str, Any]:
+        if self._on_hide_panel:
+            self._on_hide_panel()
+        return {"ok": True}
+
+    def toggle_pet(self) -> dict[str, Any]:
+        if self._on_toggle_pet:
+            self._on_toggle_pet()
+        return {"ok": True}
+
+    def reset_windows(self) -> dict[str, Any]:
+        if self._on_reset_windows:
+            self._on_reset_windows()
+        return {"ok": True}
+
+    def quit_app(self) -> dict[str, Any]:
+        if self._on_quit:
+            self._on_quit()
+        return {"ok": True}
+
+    # ---------- 桌宠尺寸档位与语音静音 ----------
+    def set_pet_size(self, preset: str) -> dict[str, Any]:
+        """切换窗口 A 尺寸档位（small 180 / medium 220 / large 280），即时生效并持久化。"""
+        key = str(preset or "").strip().lower()
+        if key not in PET_SIZE_PRESETS:
+            return {"ok": False, "error": f"非法尺寸档位：{preset}（可选 small / medium / large）"}
+        size_px = PET_SIZE_PRESETS[key]
+        self.cfg = self._load_cfg()
+        self.cfg.setdefault("pet_window", {})["size_preset"] = key
+        # 同步更新已保存的 pet 窗口宽高，避免重启读到旧的大尺寸
+        win_sec = self.cfg.setdefault("window_state", {})
+        if isinstance(win_sec.get("pet"), dict):
+            win_sec["pet"]["w"] = size_px
+            win_sec["pet"]["h"] = size_px
+        config.save_config(self.cfg_path, self.cfg)
+        if self._on_pet_resize:
+            try:
+                self._on_pet_resize(size_px)
+            except Exception:  # noqa: BLE001
+                pass
+        self._notify_skin_changed()
+        return {"ok": True, "preset": key, "size_px": size_px, "state": self.get_state()}
+
+    def set_voice_muted(self, muted: bool) -> dict[str, Any]:
+        flag = bool(muted)
+        self.voice.set_muted(flag)
+        self.cfg = self._load_cfg()
+        self.cfg.setdefault("voice", {})["muted"] = flag
+        config.save_config(self.cfg_path, self.cfg)
+        return {"ok": True, "muted": flag, "voice": self.voice.info()}
+
+    # ---------- 对话聊天（千逐三态灵魂 + 技能 + 语音） ----------
+    def chat_bootstrap(self, session_id: int | None = None) -> dict[str, Any]:
+        form = self.shell.skin.active_form or "academy"
+        sessions = self.chat.list_sessions(limit=30)
+        if not sessions:
+            first = self.chat.create_session(title="新对话", form=form)
+            sessions = [first]
+        active_sid = int(session_id) if session_id else sessions[0]["id"]
+        msgs = self.chat.get_messages(active_sid, limit=100)
+        prof = self.chat.role_profile(form)
+        return {
+            "sessions": sessions,
+            "active_session_id": active_sid,
+            "messages": msgs,
+            "form": form,
+            "role_name": prof.get("name", form),
+            "role_tier": prof.get("tier", "local"),
+            "cloud_allowed": bool(prof.get("cloud_allowed", False)),
+            "model_status": self.chat.model_status(),
+            "commands": self.chat.list_slash_commands(form),
+            "voice": self.voice.info(),
+        }
+
+    def chat_new_session(self) -> dict[str, Any]:
+        form = self.shell.skin.active_form or "academy"
+        created = self.chat.create_session(title="新对话", form=form)
+        return self.chat_bootstrap(session_id=created["id"])
+
+    def chat_load_session(self, session_id: int) -> dict[str, Any]:
+        return self.chat_bootstrap(session_id=int(session_id))
+
+    def chat_send(self, text: str, session_id: int | None = None) -> dict[str, Any]:
+        raw = str(text or "").strip()
+        if not raw:
+            return {"ok": False, "error": "消息不能为空"}
+        form = self.shell.skin.active_form or "academy"
+
+        # 内置快捷指令：/日报 /验包 /切换形态（离线也 100% 可用）
+        if raw == "/日报" or raw.startswith("/日报 "):
+            rep = self.get_latest_report(mark_read=True)
+            self.open_panel("today")
+            bubbles = ["好", f"已为你打开最新日报：{rep['name'] or '暂无'}"]
+            played = self.voice.play_for_reply(bubbles)
+            return {"ok": True, "action": "open_tab", "tab": "today", "bubbles": bubbles,
+                    "badge": "本地指令", "route": "local", "tier": "T0", "voice_played": played}
+
+        if raw == "/验包" or raw.startswith("/验包 "):
+            self.open_panel("verify")
+            bubbles = ["好", "已切到验收台（A），选包或直接把 .zip 拖到我身上都行"]
+            played = self.voice.play_for_reply(bubbles)
+            return {"ok": True, "action": "open_tab", "tab": "verify", "bubbles": bubbles,
+                    "badge": "本地指令", "route": "local", "tier": "T0", "voice_played": played}
+
+        if raw == "/切换形态" or raw.startswith("/切换形态 "):
+            parts = raw.split(None, 1)
+            order = ("academy", "miko", "slugger")
+            target = parts[1].strip().lower() if len(parts) > 1 else order[(order.index(form) + 1) % len(order) if form in order else 0]
+            if target not in order:
+                target = "academy"
+            self.set_form(target)
+            prof = self.chat.role_profile(target)
+            bubbles = ["行", f"已切换为 {prof.get('name', target)}（{target}）"]
+            played = self.voice.play_for_reply(bubbles)
+            return {"ok": True, "action": "form_switched", "form": target, "bubbles": bubbles,
+                    "badge": "本地指令", "route": "local", "tier": "T0", "voice_played": played,
+                    "state": self.get_state()}
+
+        res = self.chat.send(raw, form=form, session_id=session_id)
+        if res.get("ok"):
+            res["voice_played"] = self.voice.play_for_reply(res.get("bubbles", []))
+            res["sessions"] = self.chat.list_sessions(limit=30)
+        return res

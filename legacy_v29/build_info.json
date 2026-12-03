@@ -1,0 +1,72 @@
+{
+  "app_version": "2.7.0",
+  "edition": "super",
+  "super_mode_included": true,
+  "built_at_utc": "2026-11-26T00:57:29Z",
+  "package_name": "礼貌小狗_v2.7_超级版_含三态千逐超级模式",
+  "package_file_count": 270,
+  "source_lines": {
+    "main.py": 14248,
+    "index.html": 9325,
+    "ui_paint.js": 300
+  },
+  "source": {
+    "main.py": "667b2da1984be98b32b8c3a59ea4c9a69b1f6580754befcbd1569089f6ed10aa",
+    "index.html": "31afd35880cfd15f1f463646d70226827db69390ac32d77550d2d0fce4bb7384"
+  },
+  "model_config": {
+    "local_model": "qwen-local-4b:latest",
+    "local_num_ctx": 4096,
+    "cloud_model": "deepseek-chat"
+  },
+  "gates": {
+    "plugin_lint": "6/6 pass, 0 fail",
+    "agent_eval": "210/210 pass, 0 fail",
+    "agent_eval_pc": "51/51 pass, 0 fail",
+    "pack_check": "42/42 pass, 0 missing",
+    "unit_tests": "423 tests (411 pass, 1 fail/error, 11 skipped)",
+    "safety_py_sha256": "f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa152e41"
+  },
+  "gates_detail": {
+    "plugin_lint": {
+      "exit_code": 0,
+      "files": 6,
+      "failed": 0,
+      "summary": "6/6 pass, 0 fail"
+    },
+    "agent_eval": {
+      "exit_code": 0,
+      "total": 210,
+      "passed": 210,
+      "failed": 0,
+      "summary": "210/210 pass, 0 fail"
+    },
+    "agent_eval_pc": {
+      "exit_code": 0,
+      "total": 51,
+      "passed": 51,
+      "failed": 0,
+      "summary": "51/51 pass, 0 fail"
+    },
+    "pack_check": {
+      "exit_code": 0,
+      "total": 42,
+      "passed": 42,
+      "missing": 0,
+      "summary": "42/42 pass, 0 missing"
+    },
+    "unit_tests": {
+      "exit_code": 1,
+      "total": 423,
+      "passed": 411,
+      "failed": 1,
+      "skipped": 11,
+      "summary": "423 tests (411 pass, 1 fail/error, 11 skipped)"
+    },
+    "safety_py_sha256": "f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa152e41",
+    "measured_at_utc": "2026-11-26T00:57:29Z",
+    "platform": "win32"
+  },
+  "ui_version": "7.0",
+  "ui70_verified": true
+}

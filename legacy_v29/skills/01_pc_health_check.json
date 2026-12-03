@@ -1,0 +1,15 @@
+{
+  "id": "pc_health_check",
+  "name": "电脑一键体检",
+  "version": "1.0.0",
+  "type": "workflow",
+  "risk": "read",
+  "enabled": true,
+  "summary": "读取本机 CPU、内存、磁盘与显存占用，快速排查卡顿原因（纯只读）。",
+  "triggers": ["电脑体检", "系统体检", "电脑卡不卡", "帮我体检一下电脑", "健康检查"],
+  "instructions": "调用内置只读工具 pc_sys_info，获取硬件实时占用并给出自然口语化回复。",
+  "action": {
+    "tool": "pc_sys_info",
+    "args": {}
+  }
+}

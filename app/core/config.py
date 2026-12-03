@@ -81,6 +81,12 @@ DEFAULTS: dict[str, Any] = {
         "overrides": {},
         "auto_bg_remove_model": "isnet-anime",
     },
+    "pet_window": {
+        "size_preset": "medium",
+    },
+    "voice": {
+        "muted": False,
+    },
 }
 
 _FORBIDDEN_KEYS = {

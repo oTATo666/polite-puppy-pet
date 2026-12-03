@@ -17,7 +17,8 @@ from pathlib import Path
 
 DEFAULT_PACK = "chibi_desk_v4"
 REQUIRED_FORMS = ("academy", "miko", "slugger")
-ANIMATION_SUFFIXES = {".webp", ".gif"}
+# AG-1：.png 与 .webp/.gif 并列（旧皮 classic_v29 为静态透明 PNG）；透明门禁由 skin_validator 统一执行
+ANIMATION_SUFFIXES = {".webp", ".gif", ".png"}
 
 
 @dataclass(frozen=True)
@@ -221,6 +222,23 @@ class SkinSession:
         shutil.copytree(src, dest)
         self.scan()
         return pack_id
+
+    # ---------- 持久化（config.json 的 skin 段） ----------
+    def restore(self, active_pack: str | None, overrides: dict | None) -> None:
+        """按 config.json 恢复上次选择；不存在的包/形态静默跳过并记 warning，绝不抛异常。"""
+        if active_pack and active_pack != self.active_pack:
+            if active_pack in self.packs:
+                self.switch_pack(active_pack)
+            else:
+                self.warnings.append(f"配置中的皮肤包 {active_pack} 未装载，保持 {self.active_pack}")
+        if isinstance(overrides, dict):
+            for form, pack_id in overrides.items():
+                if isinstance(form, str) and isinstance(pack_id, str):
+                    self.mix(form, pack_id)
+
+    def export_config(self) -> dict:
+        """导出可写回 config.json 的 skin 段子集。"""
+        return {"active_pack": self.active_pack, "overrides": dict(self.overrides)}
 
     # ---------- 汇总 ----------
     def summary(self) -> dict:

@@ -1,0 +1,39 @@
+{
+  "id": "mcp_time_convert",
+  "name": "MCP 跨时区时间换算（官方参考模板）",
+  "version": "2026.11.18",
+  "type": "mcp",
+  "risk": "read",
+  "enabled": false,
+  "source_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/time",
+  "pinned_version": "v2.5.0 (mcp-server-time==2026.11.18)",
+  "pinned_commit": "c799c8552b0f27b7a33a7b9233773da144dddcf5",
+  "license": "MIT",
+  "allowed_roles": ["academy", "miko", "slugger"],
+  "network": false,
+  "tainted_output": true,
+  "summary": "经本机回环 MCP HTTP 服务提供 IANA 跨时区时间查询与换算（默认关闭，无出站联网，运行期不自动下载）。",
+  "triggers": ["换算时区", "时区转换", "东京几点", "纽约几点", "伦敦几点"],
+  "instructions": "使用前请用户手工安装 uv 并在本机启动固定版本：uvx mcp-server-time==2026.11.18 --transport streamable-http（监听 http://127.0.0.1:8791/mcp），再于控制台勾选启用。首次启用自动落盘 SHA-256 指纹，定义变化即停。",
+  "tools": [
+    {
+      "name": "convert_time",
+      "description": "Convert time between timezones",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_timezone": {"type": "string", "description": "Source IANA timezone name"},
+          "time": {"type": "string", "description": "Time to convert in 24-hour format (HH:MM)"},
+          "target_timezone": {"type": "string", "description": "Target IANA timezone name"}
+        },
+        "required": ["time"]
+      }
+    }
+  ],
+  "action": {
+    "url": "http://127.0.0.1:8791/mcp",
+    "tool_name": "convert_time",
+    "arguments": {"source_timezone": "Asia/Shanghai", "target_timezone": "UTC"},
+    "timeout": 6
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "id": "mcp_fetch_web",
+  "name": "MCP 网页抓取（官方参考模板 · 仅时迁/玖曦）",
+  "version": "2026.11.18",
+  "type": "mcp",
+  "risk": "confirm",
+  "enabled": false,
+  "source_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+  "pinned_version": "v2.5.0 (mcp-server-fetch==2026.11.18)",
+  "pinned_commit": "c799c8552b0f27b7a33a7b9233773da144dddcf5",
+  "license": "MIT",
+  "allowed_roles": ["academy", "miko"],
+  "network": true,
+  "tainted_output": true,
+  "summary": "经本机回环 MCP HTTP 服务抓取公开网页正文（默认关闭；仅限时迁/玖曦，禁止妙然；返回强标污点且受 64KB 字节上限截断）。",
+  "triggers": ["抓取网页", "读取网页", "帮我看这个网页"],
+  "instructions": "使用前请用户手工安装 uv 并在本机启动固定版本：uvx mcp-server-fetch==2026.11.18 --transport streamable-http（监听 http://127.0.0.1:8792/mcp），再于控制台勾选启用。严禁分配给妙然（cloud_allowed=false）；返回内容始终标污点，无法触发 pc_*。",
+  "tools": [
+    {
+      "name": "fetch",
+      "description": "Fetches a URL from the internet and optionally extracts its contents as markdown.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {"type": "string", "description": "URL to fetch"},
+          "max_length": {"type": "integer", "minimum": 1, "maximum": 999999, "default": 5000},
+          "start_index": {"type": "integer", "minimum": 0, "default": 0},
+          "raw": {"type": "boolean", "default": true}
+        },
+        "required": ["url"]
+      }
+    }
+  ],
+  "action": {
+    "url": "http://127.0.0.1:8792/mcp",
+    "tool_name": "fetch",
+    "arguments": {"max_length": 4000, "raw": true},
+    "timeout": 10
+  }
+}

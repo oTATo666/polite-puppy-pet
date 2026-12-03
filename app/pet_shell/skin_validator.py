@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image
 
-ANIMATION_SUFFIXES = {".webp", ".gif"}
+ANIMATION_SUFFIXES = {".webp", ".gif", ".png"}  # AG-1：.png 同样逐帧校验四角 alpha==0，不放宽门禁
 CORNER_ALPHA_MAX = 0
 
 

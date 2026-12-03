@@ -54,9 +54,13 @@ class PetShell:
         requested_hotkey: str | None = hotkeys.DEFAULT_HOTKEY,
         hotkey_probe: Callable[[str], bool] | None = None,
         gui: GuiProbe | None = None,
+        active_pack: str | None = None,
+        overrides: dict[str, str] | None = None,
     ) -> None:
         self.skins_root = Path(skins_root)
         self.skin = SkinSession.load(self.skins_root)
+        if active_pack is not None or overrides is not None:
+            self.skin.restore(active_pack, overrides)
         self.gui = gui or probe_gui()
         self.monitors: list[geo.Rect] = monitors or [geo.Rect(0, 0, 1920, 1080)]
         self.window = geo.keep_visible(window or DEFAULT_WINDOW, self.monitors)

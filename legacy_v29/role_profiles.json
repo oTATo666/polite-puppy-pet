@@ -1,0 +1,104 @@
+{
+  "_说明": "礼貌小狗 v2.7 三角色权限与档位配置（全部使用仓库真实注册工具名，是否弹窗确认沿用 ToolSpec.risk 与 safety.py）",
+  "version": "2.7.0",
+  "academy": {
+    "name": "时迁",
+    "tier": "cloud",
+    "fallback": "local",
+    "cloud_allowed": true,
+    "allowed_tools": [
+      "fs_read",
+      "fs_list",
+      "calc",
+      "time_now",
+      "note_list",
+      "mem_search",
+      "mem_stats",
+      "tri_mem_recall",
+      "tri_persona_profile"
+    ],
+    "allowed_skills": [
+      "mcp_time_convert",
+      "mcp_fetch_web",
+      "file_organizer",
+      "office_docs",
+      "superpowers_plan",
+      "agent_browser"
+    ],
+    "write_scope": ["outputs/"],
+    "high_risk_visible": false,
+    "memory": {
+      "allow_kinds": ["doc_summary", "writing_pref", "task_result"],
+      "topk": 3,
+      "max_items": 2000
+    },
+    "max_reply_chars": 120
+  },
+  "miko": {
+    "name": "玖曦",
+    "tier": "local",
+    "escalate": "cloud",
+    "cloud_allowed": true,
+    "can_review": true,
+    "allowed_tools": [
+      "pc_sys_info",
+      "fs_read",
+      "fs_list",
+      "mem_stats",
+      "tri_mem_stats"
+    ],
+    "allowed_skills": [
+      "pc_health_check",
+      "mcp_time_convert",
+      "mcp_fetch_web",
+      "file_organizer",
+      "office_docs",
+      "superpowers_plan",
+      "agent_browser"
+    ],
+    "write_scope": [],
+    "high_risk_visible": false,
+    "memory": {
+      "allow_kinds": ["pitfall", "refusal", "constraint"],
+      "topk": 3,
+      "max_items": 2000
+    },
+    "max_reply_chars": 60
+  },
+  "slugger": {
+    "name": "妙然",
+    "tier": "local",
+    "cloud_allowed": false,
+    "allowed_tools": [
+      "pc_sys_info",
+      "pc_volume",
+      "pc_screenshot",
+      "pc_open_app",
+      "pc_open_url",
+      "pc_open_path",
+      "pc_clipboard_read",
+      "remind_set",
+      "remind_list",
+      "remind_cancel",
+      "note_add",
+      "mem_stats",
+      "time_now"
+    ],
+    "allowed_skills": [
+      "pc_health_check",
+      "quick_desk_capture",
+      "mcp_time_convert",
+      "file_organizer",
+      "office_docs",
+      "superpowers_plan"
+    ],
+    "write_scope": [],
+    "high_risk_visible": false,
+    "memory": {
+      "allow_kinds": ["routine", "preference", "task_result"],
+      "topk": 2,
+      "max_items": 2000
+    },
+    "max_reply_chars": 40
+  }
+}

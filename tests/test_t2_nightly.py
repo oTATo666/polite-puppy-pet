@@ -272,12 +272,19 @@ def test_ps_scripts_utf8_bom_and_no_stale_paths():
     脚本必须带 UTF-8 BOM，且不得残留迁移前的绝对路径，否则用户真机执行必然失败。
     """
     root = Path(__file__).resolve().parents[1]
-    for name in ("register_task.ps1", "unregister_task.ps1", "selfcheck.ps1", "build_exe.ps1"):
-        raw = (root / "scripts" / name).read_bytes()
+    scripts = sorted((root / "scripts").glob("*.ps1"))
+    names = {p.name for p in scripts}
+    # 已知脚本必须都在（防止被误删后守卫「空转全绿」）
+    assert {"register_task.ps1", "unregister_task.ps1", "selfcheck.ps1", "build_exe.ps1"} <= names
+    for script in scripts:
+        name = script.name
+        raw = script.read_bytes()
         assert raw.startswith(b"\xef\xbb\xbf"), (
             f"{name} 缺少 UTF-8 BOM：PS 5.1 会按 ANSI 解析，"
             "中文注释乱码并报「字符串缺少终止符」"
         )
+        # AG-1：.gitattributes 锁 `*.ps1 text eol=lf`，工作区出现 CRLF 即为行尾漂移
+        assert b"\r\n" not in raw, f"{name} 工作区含 CRLF，违反 *.ps1 eol=lf（AG-0 行尾漂移回归）"
         text = raw.decode("utf-8-sig")
         assert "polite_puppy_next" not in text, f"{name} 残留迁移前的旧绝对路径"
 

@@ -134,8 +134,10 @@ def main(argv: list[str] | None = None) -> int:
             conn.close()
         return worst
 
-    _build_parser().print_help()
-    return 0
+    # 无任何 CLI 参数时默认启动双窗 GUI（惰性加载，绝不影响无头 CLI 路径）
+    from app.pet_shell.runtime import launch_gui
+
+    return launch_gui()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,48 @@
+{
+  "base_url": "http://127.0.0.1:11434/v1",
+  "model": "qwen-local-4b:latest",
+  "temperature": 0.75,
+  "max_tokens": 300,
+  "timeout": 180,
+  "allow_danger": false,
+  "allow_roots": [],
+  "tiers": {
+    "local": {
+      "base_url": "http://127.0.0.1:11434/v1",
+      "model": "qwen-local-4b:latest",
+      "num_ctx": 4096,
+      "max_tokens": 160,
+      "temperature": 0.7,
+      "timeout": 8,
+      "think": false,
+      "keep_alive": "10m"
+    },
+    "cloud": {
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
+      "api_key_env": "PUPPY_API_KEY",
+      "max_tokens": 300,
+      "timeout": 10,
+      "thinking": false
+    }
+  },
+  "roles": {
+    "academy": {
+      "tier": "cloud",
+      "fallback": "local"
+    },
+    "miko": {
+      "tier": "local",
+      "escalate": "cloud"
+    },
+    "slugger": {
+      "tier": "local",
+      "cloud_allowed": false
+    }
+  },
+  "privacy": {
+    "send_memory_to_cloud": false,
+    "redact_paths": true,
+    "show_cloud_badge": true
+  }
+}
