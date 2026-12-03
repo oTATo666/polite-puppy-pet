@@ -21,6 +21,7 @@ from urllib.parse import quote
 
 from app.archaeology import store as arch_store
 from app.assistant import health, nightly, verifier
+from app.audio.mci_player import MciSongPlayer
 from app.commitments import store as commit_store
 from app.core import config, db, paths
 from app.core.db import write_tx
@@ -67,8 +68,10 @@ class PetBridge:
         on_skin_changed: Callable[[dict[str, Any]], None] | None = None,
         on_pick_zip: Callable[[], str | None] | None = None,
         on_pet_resize: Callable[[int], None] | None = None,
+        on_pet_bubble: Callable[[str], None] | None = None,
         chat_engine: ChatEngine | None = None,
         voice_player: VoicePlayer | None = None,
+        audio_player: MciSongPlayer | None = None,
     ) -> None:
         self.data_dir = paths.ensure_data_dir(Path(data_dir) if data_dir else None)
         self.cfg_path = paths.config_path(self.data_dir)
@@ -97,6 +100,7 @@ class PetBridge:
         self._on_skin_changed = on_skin_changed
         self._on_pick_zip = on_pick_zip
         self._on_pet_resize = on_pet_resize
+        self._on_pet_bubble = on_pet_bubble
 
         # 确保数据库已初始化
         conn = db.init_db(self.db_file)
@@ -105,6 +109,7 @@ class PetBridge:
         self.chat = chat_engine or ChatEngine(self.data_dir)
         voice_muted = bool(self.cfg.get("voice", {}).get("muted", False))
         self.voice = voice_player or VoicePlayer(self.data_dir, muted=voice_muted)
+        self.audio = audio_player or MciSongPlayer(self.data_dir)
 
     # ---------- 内部辅助 ----------
     def _load_cfg(self) -> dict[str, Any]:
@@ -487,6 +492,37 @@ class PetBridge:
         self.cfg.setdefault("voice", {})["muted"] = flag
         config.save_config(self.cfg_path, self.cfg)
         return {"ok": True, "muted": flag, "voice": self.voice.info()}
+
+    # ---------- M6 外置曲库播放（user_data/songs/，零重依赖） ----------
+    def list_songs(self) -> dict[str, Any]:
+        return self.audio.status()
+
+    def audio_status(self) -> dict[str, Any]:
+        return self.audio.status()
+
+    def play_song(self, track_id: str) -> dict[str, Any]:
+        res = self.audio.play(str(track_id))
+        if res.get("ok") and self._on_pet_bubble:
+            try:
+                self._on_pet_bubble(f"♪ 正在唱：{res.get('title') or track_id}")
+            except Exception:  # noqa: BLE001
+                pass
+        return res
+
+    def pause_song(self) -> dict[str, Any]:
+        return self.audio.pause()
+
+    def resume_song(self) -> dict[str, Any]:
+        return self.audio.resume()
+
+    def stop_song(self) -> dict[str, Any]:
+        res = self.audio.stop()
+        if self._on_pet_bubble:
+            try:
+                self._on_pet_bubble("已停止播放")
+            except Exception:  # noqa: BLE001
+                pass
+        return res
 
     # ---------- 对话聊天（千逐三态灵魂 + 技能 + 语音） ----------
     def chat_bootstrap(self, session_id: int | None = None) -> dict[str, Any]:

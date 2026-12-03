@@ -3,8 +3,8 @@
 .SYNOPSIS
     礼貌小狗 Next · 打包（PyInstaller onedir）+ 发布自验
 .DESCRIPTION
-    生成 onedir 发布目录 → 压缩为 zip → 写入 SHA256SUMS.txt → 调 verify_release.py 自验。
-    **绝不打包**：user_data、songs、voices、模型权重、.venv、__pycache__（计划书 M6 DoD）。
+    生成 onedir 发布目录 → 剥离禁运内容 → 写入根目录 SHA256SUMS.txt → 压缩为 zip → 调 verify_release.py 自验。
+    **绝不打包**：user_data、songs、voices、模型权重、.venv、__pycache__、*.wav/*.mp3（计划书 M6 DoD）。
 .PARAMETER OutDir
     产物输出目录，默认 <仓库>\dist\release
 .PARAMETER CheckOnly
@@ -14,10 +14,10 @@
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1 -CheckOnly
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
+    powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1 -OutDir ..\artifacts\build_wip
 .NOTES
-    本脚本必须以 UTF-8 with BOM 保存（PS 5.1 读无 BOM 的 UTF-8 会按 ANSI 解析）。
-    构建会安装 PyInstaller —— **观察期内（连续 7 夜判定前）不要执行**，仅可 -CheckOnly。
+    本脚本必须以 UTF-8 with BOM + LF 保存（PS 5.1 读无 BOM 的 UTF-8 会按 ANSI 解析）。
+    12-07 满 7 夜观察期前仅作本地试运行打包，正式对外发布需观察期判定通过。
 #>
 [CmdletBinding()]
 param(
@@ -50,12 +50,34 @@ $ErrorActionPreference = $prevEap
 $hasPyi = ($pyiCode -eq 0)
 if ($hasPyi) { Step "PyInstaller：$pyi" } else { Write-Host "[build] 未安装 PyInstaller" -ForegroundColor Yellow }
 
-$exclude = @('user_data', 'songs', 'voices', 'models', '.venv', '__pycache__')
-Step ("禁运目录：" + ($exclude -join ', '))
+$excludeDirs = @('user_data', 'songs', 'voices', 'models', 'model', '.venv', '__pycache__')
+$excludeExts = @('*.wav', '*.mp3', '*.flac', '*.ogg', '*.onnx', '*.pth', '*.pt', '*.safetensors', '*.pyc')
+Step ("禁运目录：" + ($excludeDirs -join ', '))
+Step ("禁运后缀：" + ($excludeExts -join ', '))
+
+$pyiArgs = @(
+    '-m', 'PyInstaller',
+    '--noconfirm', '--clean', '--onedir', '--windowed',
+    '--name', 'PolitePuppyNext',
+    '--paths', '.',
+    '--collect-submodules', 'keyring.backends',
+    '--collect-all', 'webview',
+    '--collect-submodules', 'pystray',
+    '--collect-submodules', 'imap_tools',
+    '--collect-submodules', 'pptx',
+    '--add-data', ((Join-Path $repo 'app\pet_shell\ui') + ';app\pet_shell\ui'),
+    '--add-data', ((Join-Path $repo 'app\pet_shell\defaults') + ';app\pet_shell\defaults'),
+    '--add-data', ((Join-Path $repo 'app\core\migrations') + ';app\core\migrations'),
+    '--add-data', ((Join-Path $repo 'app\assistant\verify_profiles') + ';app\assistant\verify_profiles'),
+    '--add-data', ((Join-Path $repo 'legacy_v29') + ';legacy_v29'),
+    '--add-data', ((Join-Path $repo 'addons') + ';addons'),
+    '--add-data', ((Join-Path $repo 'puppy_agent') + ';puppy_agent'),
+    (Join-Path $repo 'app\main.py')
+)
 
 if ($CheckOnly) {
     Step '检查完成（-CheckOnly，未执行打包）'
-    Step "正式打包命令：pyinstaller --noconfirm --clean --onedir --name PolitePuppyNext --paths . app\main.py"
+    Step ("正式打包命令：python " + ($pyiArgs -join ' '))
     if (-not $hasPyi) { Write-Host "[build] 正式打包前需先执行：`"$PythonExe`" -m pip install pyinstaller" -ForegroundColor Yellow }
     exit 0
 }
@@ -63,39 +85,61 @@ if ($CheckOnly) {
 if (-not $hasPyi) { Fail "未安装 PyInstaller。请先执行：`"$PythonExe`" -m pip install pyinstaller" }
 
 # ---------- 2. 打包 ----------
+$workDir = Join-Path $OutDir '_pyi_work'
+$distRoot = Join-Path $OutDir '_pyi_dist'
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+if (Test-Path $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force }
+if (Test-Path $distRoot) { Remove-Item -LiteralPath $distRoot -Recurse -Force }
+
 Push-Location $repo
 try {
-    Step '开始 PyInstaller 构建（onedir）'
-    & $PythonExe -m PyInstaller --noconfirm --clean --onedir --name PolitePuppyNext --paths . app\main.py
+    Step '开始 PyInstaller 构建（onedir，输出至外部目录不污染仓库）'
+    $fullArgs = $pyiArgs + @('--distpath', $distRoot, '--workpath', $workDir, '--specpath', $workDir)
+    & $PythonExe @fullArgs
     if ($LASTEXITCODE -ne 0) { Fail "PyInstaller 退出码 $LASTEXITCODE" }
 } finally { Pop-Location }
 
-$distDir = Join-Path $repo 'dist\PolitePuppyNext'
+$distDir = Join-Path $distRoot 'PolitePuppyNext'
 if (-not (Test-Path $distDir)) { Fail "未生成产物目录：$distDir" }
 
-# ---------- 3. 打包后剥离禁运内容（双保险） ----------
-foreach ($name in $exclude) {
+# ---------- 3. 打包后双重剥离禁运内容（目录 + 后缀） ----------
+foreach ($name in $excludeDirs) {
     Get-ChildItem -Path $distDir -Recurse -Directory -Filter $name -ErrorAction SilentlyContinue |
-        ForEach-Object { Step "剥离 $($_.FullName)"; Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+        ForEach-Object { Step "剥离禁运目录 $($_.FullName)"; Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+}
+foreach ($pat in $excludeExts) {
+    Get-ChildItem -Path $distDir -Recurse -File -Filter $pat -ErrorAction SilentlyContinue |
+        ForEach-Object { Step "剥离禁运文件 $($_.FullName)"; Remove-Item -LiteralPath $_.FullName -Force }
 }
 
-# ---------- 4. 压缩 + 校验清单 ----------
-New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
-$zip = Join-Path $OutDir 'PolitePuppyNext_win64.zip'
-if (Test-Path $zip) { Remove-Item $zip -Force }
-Step "压缩到 $zip"
-Compress-Archive -Path (Join-Path $distDir '*') -DestinationPath $zip -CompressionLevel Optimal
-
-$sums = Join-Path $OutDir 'SHA256SUMS.txt'
-$lines = Get-ChildItem $distDir -Recurse -File | ForEach-Object {
+# ---------- 4. 生成根目录 SHA256SUMS.txt + 拷贝可双击试运行目录 + 压缩 ----------
+$sumsInDist = Join-Path $distDir 'SHA256SUMS.txt'
+if (Test-Path $sumsInDist) { Remove-Item -LiteralPath $sumsInDist -Force }
+$lines = Get-ChildItem -LiteralPath $distDir -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring($distDir.Length + 1).Replace('\', '/')
     $h = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower()
     "$h  $rel"
 }
-$lines | Set-Content -LiteralPath $sums -Encoding UTF8
-Step "校验清单：$sums（$($lines.Count) 项）"
+[System.IO.File]::WriteAllLines($sumsInDist, $lines, (New-Object System.Text.UTF8Encoding($false)))
+$sumsOut = Join-Path $OutDir 'SHA256SUMS.txt'
+Copy-Item -LiteralPath $sumsInDist -Destination $sumsOut -Force
+Step "校验清单：$sumsOut（$($lines.Count) 项，已同步内置 zip 根目录）"
 
-# ---------- 5. 自验 ----------
+$trialDir = Join-Path $OutDir 'PolitePuppyNext'
+if (Test-Path $trialDir) { Remove-Item -LiteralPath $trialDir -Recurse -Force }
+Copy-Item -LiteralPath $distDir -Destination $trialDir -Recurse -Force
+Step "本地试运行目录：$trialDir"
+
+$zip = Join-Path $OutDir 'PolitePuppyNext_win64.zip'
+if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
+Step "压缩到 $zip"
+Compress-Archive -Path (Join-Path $distDir '*') -DestinationPath $zip -CompressionLevel Optimal
+
+# 清理中间 _pyi_work / _pyi_dist
+Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $distRoot -Recurse -Force -ErrorAction SilentlyContinue
+
+# ---------- 5. 发布自验 ----------
 $verifier = Join-Path $repo 'scripts\verify_release.py'
 if (Test-Path $verifier) {
     Step '运行发布自验'

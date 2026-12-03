@@ -267,6 +267,18 @@
         <h3>按形态混搭（自动持久化，重启保持）</h3>
         <div id="mix-rows" style="display:flex; flex-direction:column; gap:10px;"></div>
       </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between;">
+          <h3 style="margin:0;">🎵 外置翻唱曲库（user_data/songs/）</h3>
+          <div class="row">
+            <button class="btn" id="btn-song-pause">暂停</button>
+            <button class="btn" id="btn-song-resume">继续</button>
+            <button class="btn" id="btn-song-stop">停止</button>
+          </div>
+        </div>
+        <div id="song-status" class="muted" style="margin:8px 0;">加载曲库中…</div>
+        <div id="song-list" class="row" style="gap:8px;"></div>
+      </div>
     </section>
   </div>
 </div>
@@ -615,7 +627,49 @@
         <button class="btn" data-preview-form="${f}">切到此形态</button>
       </div>`;
     }).join("");
+
+    loadSongs();
   }
+
+  async function loadSongs() {
+    if (!api()) return;
+    try {
+      const info = await api().list_songs();
+      const statusEl = document.getElementById("song-status");
+      const listEl = document.getElementById("song-list");
+      if (!info || !info.songs || !info.songs.length) {
+        statusEl.textContent = (info && info.hint) || "将翻唱音频放入 user_data/songs/ 即可播放";
+        listEl.innerHTML = "";
+        return;
+      }
+      statusEl.textContent = `状态：${info.state} ｜ 当前：${info.current || "无"}（共 ${info.songs.length} 首）`;
+      listEl.innerHTML = info.songs.map(s =>
+        `<button class="btn ${info.current === s.track_id ? "primary" : ""}" data-play-song="${esc(s.track_id)}">▶ ${esc(s.title)} (${s.size_kb} KB)</button>`
+      ).join("");
+    } catch (_e) {}
+  }
+
+  document.getElementById("song-list").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-play-song]");
+    if (!btn || !api()) return;
+    await api().play_song(btn.dataset.playSong);
+    loadSongs();
+  });
+  document.getElementById("btn-song-pause").addEventListener("click", async () => {
+    if (!api()) return;
+    await api().pause_song();
+    loadSongs();
+  });
+  document.getElementById("btn-song-resume").addEventListener("click", async () => {
+    if (!api()) return;
+    await api().resume_song();
+    loadSongs();
+  });
+  document.getElementById("btn-song-stop").addEventListener("click", async () => {
+    if (!api()) return;
+    await api().stop_song();
+    loadSongs();
+  });
 
   document.getElementById("pet-size-buttons").addEventListener("click", async (e) => {
     const btn = e.target.closest("button[data-size]");

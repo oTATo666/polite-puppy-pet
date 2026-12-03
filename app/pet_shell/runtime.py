@@ -73,6 +73,12 @@ ALLOWED_BRIDGE_METHODS: frozenset[str] = frozenset({
     "hide_panel",
     "toggle_pet",
     "reset_windows",
+    "list_songs",
+    "audio_status",
+    "play_song",
+    "pause_song",
+    "resume_song",
+    "stop_song",
 })
 
 
@@ -536,6 +542,12 @@ class GuiRuntime:
                 return
             self._exiting = True
         self.logger.info("GUI 正在优雅退出...")
+        # 0. 先停止外置曲库播放（释放 MCI 句柄）
+        if self.bridge is not None:
+            try:
+                self.bridge.stop_song()
+            except Exception:  # noqa: BLE001
+                pass
         # 1. 注销 Win32 热键
         try:
             self._hotkey_listener.stop()
@@ -589,6 +601,7 @@ class GuiRuntime:
             on_skin_changed=self._on_skin_changed,
             on_pick_zip=self._pick_zip_dialog,
             on_pet_resize=self.resize_pet,
+            on_pet_bubble=self.pet_bubble,
         )
 
         # 优先托管 v2.9 完整母体作为窗口 B；若母体不可用则安全降级至 Next 原生 panel.html
