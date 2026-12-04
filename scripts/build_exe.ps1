@@ -58,12 +58,15 @@ Step ("禁运后缀：" + ($excludeExts -join ', '))
 
 $iconFile = Join-Path $repo 'assets\icons\polite_puppy.ico'
 if (-not (Test-Path $iconFile)) { Fail "找不到应用图标：$iconFile" }
+$versionFile = Join-Path $repo 'assets\version_info.txt'
+if (-not (Test-Path $versionFile)) { Fail "找不到 PE 版本信息文件：$versionFile" }
 
 $pyiArgs = @(
     '-m', 'PyInstaller',
-    '--noconfirm', '--clean', '--onedir', '--windowed',
+    '--noconfirm', '--clean', '--onedir', '--windowed', '--noupx',
     '--name', 'PolitePuppyNext',
     '--icon', $iconFile,
+    '--version-file', $versionFile,
     '--paths', '.',
     '--collect-submodules', 'keyring.backends',
     '--collect-all', 'webview',

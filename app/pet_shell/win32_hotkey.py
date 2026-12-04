@@ -639,3 +639,112 @@ def apply_window_icon(
         )
     except Exception:  # noqa: BLE001
         return WindowIconHandle(user32=user32)
+
+
+# ---------- AG-6d 进程树残留守卫（按镜像名检查主进程与归属子进程） ----------
+
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+@dataclass(frozen=True)
+class ProcessEntry:
+    pid: int
+    ppid: int
+    image_name: str
+
+
+def snapshot_processes() -> list[ProcessEntry]:
+    """使用 Win32 CreateToolhelp32Snapshot 采集当前进程列表（纯 ctypes，零 shell=True）。"""
+    if sys.platform != "win32":
+        return []
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    k32 = ctypes.windll.kernel32
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k32.Process32FirstW.restype = wintypes.BOOL
+    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k32.Process32NextW.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+
+    snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return []
+    entries: list[ProcessEntry] = []
+    try:
+        pe = PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if k32.Process32FirstW(snap, ctypes.byref(pe)):
+            while True:
+                entries.append(
+                    ProcessEntry(
+                        pid=int(pe.th32ProcessID),
+                        ppid=int(pe.th32ParentProcessID),
+                        image_name=str(pe.szExeFile),
+                    )
+                )
+                if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                    break
+    finally:
+        k32.CloseHandle(snap)
+    return entries
+
+
+def find_app_process_tree(
+    root_image: str = "PolitePuppyNext.exe",
+    child_images: tuple[str, ...] = ("msedgewebview2.exe",),
+    *,
+    processes: list[ProcessEntry] | None = None,
+) -> dict[str, Any]:
+    """按镜像名定位主进程及其归属子进程树（仅统计归属主进程的 WebView2，绝不误伤无关进程）。"""
+    procs = list(processes) if processes is not None else snapshot_processes()
+    root_low = str(root_image).strip().lower()
+    child_set = {str(c).strip().lower() for c in child_images if str(c).strip()}
+
+    by_ppid: dict[int, list[ProcessEntry]] = {}
+    for p in procs:
+        by_ppid.setdefault(p.ppid, []).append(p)
+
+    roots = [p for p in procs if p.image_name.lower() == root_low]
+    visited: set[int] = {p.pid for p in roots}
+    queue: list[int] = [p.pid for p in roots]
+    descendants: list[ProcessEntry] = []
+
+    while queue:
+        cur_pid = queue.pop(0)
+        for ch in by_ppid.get(cur_pid, ()):
+            if ch.pid in visited:
+                continue
+            visited.add(ch.pid)
+            descendants.append(ch)
+            queue.append(ch.pid)
+
+    matched_children = [
+        p for p in descendants if (not child_set or p.image_name.lower() in child_set)
+    ]
+    return {
+        "root_image": root_image,
+        "roots": [{"pid": p.pid, "ppid": p.ppid, "image_name": p.image_name} for p in roots],
+        "children": [
+            {"pid": p.pid, "ppid": p.ppid, "image_name": p.image_name} for p in matched_children
+        ],
+        "all_descendants_count": len(descendants),
+        "total_count": len(roots) + len(matched_children),
+        "clean": (len(roots) == 0 and len(matched_children) == 0),
+    }
