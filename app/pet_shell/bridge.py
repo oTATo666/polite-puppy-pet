@@ -90,6 +90,7 @@ class PetBridge:
         on_pet_resize: Callable[[int], None] | None = None,
         on_pet_bubble: Callable[[str], None] | None = None,
         on_open_url: Callable[[str], bool] | None = None,
+        on_pet_ui_state: Callable[[bool | None, bool | None, bool | None], dict[str, Any]] | None = None,
         chat_engine: ChatEngine | None = None,
         voice_player: VoicePlayer | None = None,
         audio_player: MciSongPlayer | None = None,
@@ -140,6 +141,7 @@ class PetBridge:
         self._on_pet_resize = on_pet_resize
         self._on_pet_bubble = on_pet_bubble
         self._on_open_url = on_open_url
+        self._on_pet_ui_state = on_pet_ui_state
 
         # 确保数据库已初始化
         conn = db.init_db(self.db_file)
@@ -556,16 +558,49 @@ class PetBridge:
             conn.close()
 
     # ---------- 窗口几何记忆与控制 ----------
-    def save_window_rect(self, role: str, x: int, y: int, w: int, h: int) -> dict[str, Any]:
-        """记忆宠窗/伴随窗安全坐标到 config.json（经 geometry.keep_visible 兜底）。"""
+    def save_window_rect(
+        self,
+        role: str,
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+        *,
+        monitor_id: str | None = None,
+    ) -> dict[str, Any]:
+        """记忆宠窗/伴随窗安全逻辑坐标与显示器标识到 config.json（经 geometry.keep_visible 兜底）。"""
         if role not in ("pet", "panel"):
             return {"ok": False, "error": f"非法窗口角色：{role}"}
         rect = geo.keep_visible(geo.Rect(int(x), int(y), max(160, int(w)), max(160, int(h))), self.shell.monitors)
         self.cfg = self._load_cfg()
         win_sec = self.cfg.setdefault("window_state", {})
-        win_sec[role] = {"x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h}
+        entry: dict[str, Any] = {
+            "x": rect.x,
+            "y": rect.y,
+            "w": rect.w,
+            "h": rect.h,
+            "coord_space": "logical",
+        }
+        if monitor_id:
+            entry["monitor_id"] = str(monitor_id)
+        win_sec[role] = entry
         config.save_config(self.cfg_path, self.cfg)
-        return {"ok": True, "rect": rect.as_tuple()}
+        return {"ok": True, "rect": rect.as_tuple(), "monitor_id": entry.get("monitor_id", "")}
+
+    def pet_ui_state(
+        self,
+        menu_open: bool | None = None,
+        bubble_visible: bool | None = None,
+        dragging: bool | None = None,
+    ) -> dict[str, Any]:
+        """接收前端 pet.html 上报的菜单/气泡/拖拽交互态，联动点击穿透安全兜底。"""
+        if self._on_pet_ui_state is not None:
+            try:
+                st = self._on_pet_ui_state(menu_open, bubble_visible, dragging)
+                return {"ok": True, "state": st}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": type(exc).__name__}
+        return {"ok": True, "state": {"mode": "full"}}
 
     def open_panel(self, tab: str | None = None) -> dict[str, Any]:
         if self._on_open_panel:

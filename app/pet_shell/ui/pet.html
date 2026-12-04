@@ -22,13 +22,34 @@
   }
   #pet-img {
     display: none;
+    width: 100%; height: 100%;
     max-width: 100%; max-height: 100%;
     object-fit: contain;
     cursor: grab;
     -webkit-user-drag: none;
-    transition: transform 0.12s ease;
+    filter: drop-shadow(0 6px 10px rgba(15, 23, 42, 0.34)) drop-shadow(0 1px 2px rgba(255, 255, 255, 0.28));
+    transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, filter 0.18s ease;
+    will-change: transform, opacity;
   }
-  #pet-img:active { cursor: grabbing; transform: scale(0.97); }
+  #pet-img:hover {
+    transform: scale(1.03);
+    filter: drop-shadow(0 8px 14px rgba(15, 23, 42, 0.38)) drop-shadow(0 1px 3px rgba(255, 255, 255, 0.36));
+  }
+  #pet-img:active { cursor: grabbing; transform: scale(0.96); }
+  #pet-img.fading { opacity: 0.25; }
+  @keyframes ppn-bounce {
+    0% { transform: scale(1); }
+    35% { transform: scale(0.93, 1.05); }
+    70% { transform: scale(1.04, 0.97); }
+    100% { transform: scale(1); }
+  }
+  #pet-img.bouncing { animation: ppn-bounce 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+  #stage.paused #pet-img,
+  #stage.paused #pet-img.bouncing {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
   #fallback-badge {
     display: block;
     padding: 10px 12px; border-radius: 14px;
@@ -39,17 +60,19 @@
     cursor: grab;
   }
   #bubble {
-    position: fixed; top: 4px; left: 50%; transform: translateX(-50%);
-    max-width: 92vw; padding: 4px 9px; border-radius: 10px;
-    background: rgba(28, 32, 38, 0.9); color: #fff;
-    font-size: 11.5px; line-height: 1.35;
-    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
+    position: fixed; top: 4px; left: 50%; transform: translateX(-50%) translateY(-4px);
+    max-width: 90vw; padding: 4px 10px; border-radius: 999px;
+    background: rgba(24, 28, 38, 0.78); color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    font-size: 11px; line-height: 1.35; letter-spacing: 0.01em;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.28);
     opacity: 0; pointer-events: none;
-    transition: opacity 0.16s ease;
+    transition: opacity 0.18s ease, transform 0.18s ease;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     z-index: 20;
   }
-  #bubble.show { opacity: 1; }
+  #bubble.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   #ctx-menu {
     position: fixed; display: none; min-width: 152px; max-width: calc(100vw - 8px);
     max-height: calc(100vh - 8px); overflow-y: auto;
@@ -117,6 +140,11 @@
   let bootSynced = false;
   let firstLoadedReported = false;
   let onerrorCount = 0;
+  let isPaused = false;
+  let lastLiveSrc = "";
+  let uiMenuOpen = false;
+  let uiBubbleVisible = false;
+  let uiDragging = false;
   const dataUriCache = new Map();
 
   const QUIPS = [
@@ -127,6 +155,17 @@
   ];
   let quipIdx = 0;
 
+  function syncUiState(patch) {
+    if (patch.menu_open !== undefined) uiMenuOpen = Boolean(patch.menu_open);
+    if (patch.bubble_visible !== undefined) uiBubbleVisible = Boolean(patch.bubble_visible);
+    if (patch.dragging !== undefined) uiDragging = Boolean(patch.dragging);
+    try {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.pet_ui_state) {
+        window.pywebview.api.pet_ui_state(uiMenuOpen, uiBubbleVisible, uiDragging);
+      }
+    } catch (_e) {}
+  }
+
   function showFallback(msg) {
     img.style.display = "none";
     fallback.textContent = msg || FALLBACK_TEXT;
@@ -134,13 +173,52 @@
   }
 
   function showBubble(text, ms = 2600) {
-    if (!text) return;
+    if (!text || isPaused) return;
     bubble.textContent = String(text);
     bubble.classList.add("show");
+    syncUiState({ bubble_visible: true });
     if (bubbleTimer) clearTimeout(bubbleTimer);
-    bubbleTimer = setTimeout(() => bubble.classList.remove("show"), ms);
+    bubbleTimer = setTimeout(() => {
+      bubble.classList.remove("show");
+      syncUiState({ bubble_visible: false });
+    }, ms);
   }
   window.__ppnBubble = showBubble;
+
+  function freezeCurrentFrameToDataUrl() {
+    try {
+      if (!img.complete || !img.naturalWidth || !img.naturalHeight) return "";
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const ctx = c.getContext("2d");
+      if (!ctx) return "";
+      ctx.drawImage(img, 0, 0);
+      return c.toDataURL("image/png");
+    } catch (_e) {
+      return "";
+    }
+  }
+
+  function setPaused(paused) {
+    const flag = Boolean(paused);
+    if (flag === isPaused) return;
+    isPaused = flag;
+    stage.classList.toggle("paused", isPaused);
+    if (isPaused) {
+      if (bubbleTimer) {
+        clearTimeout(bubbleTimer);
+        bubbleTimer = null;
+      }
+      bubble.classList.remove("show");
+      const frozen = freezeCurrentFrameToDataUrl();
+      if (frozen) img.src = frozen;
+    } else if (lastLiveSrc) {
+      img.src = lastLiveSrc;
+    }
+  }
+  window.__ppnSetPaused = setPaused;
+  window.setPaused = setPaused;
 
   function reportDiag(ev, detail, initMs) {
     try {
@@ -152,6 +230,8 @@
 
   async function applyState(state) {
     if (!state) return;
+    const prevKey = currentState ? (currentState.active_pack + ":" + currentState.active_form + ":" + currentState.frame_name) : "";
+    const nextKey = state.active_pack + ":" + state.active_form + ":" + state.frame_name;
     currentState = state;
     const targetPack = state.active_pack === "classic_v29" ? "chibi_desk_v4" : "classic_v29";
     togglePackText.textContent = targetPack === "classic_v29" ? "切回旧立绘 (classic_v29)" : "切回新动图 (chibi_desk_v4)";
@@ -159,8 +239,12 @@
       const nextSrc = state.frame_src.startsWith("http")
         ? (state.frame_src + "?v=" + Date.now())
         : state.frame_src;
+      lastLiveSrc = nextSrc;
+      if (prevKey && prevKey !== nextKey && !isPaused) {
+        img.classList.add("fading");
+      }
       img.style.display = "block";
-      img.src = nextSrc;
+      if (!isPaused) img.src = nextSrc;
     } else {
       showFallback(FALLBACK_TEXT);
     }
@@ -169,6 +253,7 @@
 
   img.addEventListener("load", () => {
     img.style.display = "block";
+    img.classList.remove("fading");
     fallback.style.display = "none";
     if (!firstLoadedReported) {
       firstLoadedReported = true;
@@ -178,6 +263,7 @@
   });
 
   img.addEventListener("error", async () => {
+    img.classList.remove("fading");
     onerrorCount += 1;
     const failedSrc = (currentState && currentState.frame_src) || img.src || "";
     reportDiag("onerror", failedSrc.slice(0, 120), null);
@@ -191,6 +277,7 @@
           if (uri) dataUriCache.set(cacheKey, uri);
         }
         if (uri) {
+          lastLiveSrc = uri;
           img.style.display = "block";
           img.src = uri;
           return;
@@ -200,15 +287,36 @@
     showFallback(FALLBACK_TEXT);
   });
 
-  function hideMenu() { menu.style.display = "none"; }
+  function hideMenu() {
+    if (menu.style.display !== "none") {
+      menu.style.display = "none";
+      syncUiState({ menu_open: false });
+    }
+  }
 
   document.addEventListener("click", (e) => {
     if (!menu.contains(e.target)) hideMenu();
   });
 
+  stage.addEventListener("mousedown", (e) => {
+    if (e.button === 0) syncUiState({ dragging: true });
+  });
+  window.addEventListener("mouseup", () => {
+    if (uiDragging) syncUiState({ dragging: false });
+  });
+  window.addEventListener("blur", () => {
+    if (uiDragging) syncUiState({ dragging: false });
+    hideMenu();
+  });
+
   img.addEventListener("click", (e) => {
     if (e.button !== 0) return;
     hideMenu();
+    if (!isPaused) {
+      img.classList.remove("bouncing");
+      void img.offsetWidth;
+      img.classList.add("bouncing");
+    }
     showBubble(QUIPS[quipIdx++ % QUIPS.length]);
   });
 
@@ -224,6 +332,7 @@
 
   document.addEventListener("contextmenu", (e) => {
     e.preventDefault();
+    syncUiState({ menu_open: true });
     // 先离屏展示以测量真实高度（总高 <= 165px，适配 180/220/280 所有档位）
     menu.style.visibility = "hidden";
     menu.style.display = "block";

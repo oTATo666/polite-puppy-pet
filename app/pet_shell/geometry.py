@@ -110,3 +110,16 @@ def clamp_size(rect: Rect, max_size: tuple[int, int], *, min_size: tuple[int, in
     w = max(min_size[0], min(rect.w, max_size[0]))
     h = max(min_size[1], min(rect.h, max_size[1]))
     return Rect(rect.x, rect.y, w, h)
+
+
+def clamp_to_monitor(rect: Rect, monitor: Rect, *, margin: int = 4) -> Rect:
+    """将窗口完整夹取进指定显示器的可见工作区（逻辑坐标），防掉出屏外或任务栏后。"""
+    w = min(rect.w, max(1, monitor.w - 2 * margin)) if monitor.w > 2 * margin else rect.w
+    h = min(rect.h, max(1, monitor.h - 2 * margin)) if monitor.h > 2 * margin else rect.h
+    max_x = max(monitor.x, monitor.right - w - margin)
+    max_y = max(monitor.y, monitor.bottom - h - margin)
+    min_x = min(monitor.x + margin, max_x)
+    min_y = min(monitor.y + margin, max_y)
+    x = min(max(rect.x, min_x), max_x)
+    y = min(max(rect.y, min_y), max_y)
+    return Rect(int(x), int(y), int(w), int(h))

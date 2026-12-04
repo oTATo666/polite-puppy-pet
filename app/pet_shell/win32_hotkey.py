@@ -10,6 +10,7 @@ import logging
 import sys
 import threading
 from ctypes import wintypes
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from app.pet_shell import geometry as geo
@@ -271,23 +272,36 @@ def _primary_workarea_fallback() -> geo.Rect | None:
     return None
 
 
-def enumerate_monitors() -> list[geo.Rect]:
-    """枚举当前 Windows 所有显示器逻辑工作区（rcWork 排除任务栏，已按 DPI 归一化对齐 pywebview）。"""
-    fallback = [geo.Rect(0, 0, 1920, 1040)]
+@dataclass(frozen=True)
+class MonitorInfo:
+    """单个显示器的逻辑工作区与设备标识（用于高 DPI 逻辑坐标持久化与拔屏回主屏夹取）。"""
+
+    device_id: str
+    rect: geo.Rect
+    is_primary: bool = True
+    dpi: int = 96
+
+
+def enumerate_monitor_infos() -> list[MonitorInfo]:
+    """枚举当前 Windows 所有显示器的逻辑工作区与稳定设备标识（主屏排第 0 位）。"""
+    fallback_rect = _primary_workarea_fallback() or geo.Rect(0, 0, 1920, 1040)
+    fallback = [MonitorInfo(device_id="DISPLAY_PRIMARY", rect=fallback_rect, is_primary=True, dpi=96)]
     if sys.platform != "win32":
         return fallback
     try:
         user32 = ctypes.windll.user32
         scale = _system_dpi_scale()
-        primary_list: list[geo.Rect] = []
-        others: list[geo.Rect] = []
+        dpi_val = max(96, int(round(scale * 96)))
+        primary_list: list[MonitorInfo] = []
+        others: list[MonitorInfo] = []
 
-        class MONITORINFO(ctypes.Structure):
+        class MONITORINFOEXW(ctypes.Structure):
             _fields_ = [
                 ("cbSize", wintypes.DWORD),
                 ("rcMonitor", wintypes.RECT),
                 ("rcWork", wintypes.RECT),
                 ("dwFlags", wintypes.DWORD),
+                ("szDevice", wintypes.WCHAR * 32),
             ]
 
         MonitorEnumProc = ctypes.WINFUNCTYPE(
@@ -299,16 +313,21 @@ def enumerate_monitors() -> list[geo.Rect]:
         )
 
         def _cb(hmon, _hdc, _lprect, _lparam):
-            mi = MONITORINFO()
-            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            mi = MONITORINFOEXW()
+            mi.cbSize = ctypes.sizeof(MONITORINFOEXW)
             if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
                 r = mi.rcWork
                 if r.right > r.left and r.bottom > r.top:
                     rect = _phys_rect_to_logical(r.left, r.top, r.right, r.bottom, scale)
-                    if mi.dwFlags & MONITORINFOF_PRIMARY:
-                        primary_list.append(rect)
+                    is_pri = bool(mi.dwFlags & MONITORINFOF_PRIMARY)
+                    dev_id = str(mi.szDevice or "").strip() or (
+                        "DISPLAY_PRIMARY" if is_pri else f"DISPLAY_{len(others) + 2}"
+                    )
+                    info = MonitorInfo(device_id=dev_id, rect=rect, is_primary=is_pri, dpi=dpi_val)
+                    if is_pri:
+                        primary_list.append(info)
                     else:
-                        others.append(rect)
+                        others.append(info)
             return True
 
         user32.EnumDisplayMonitors(None, None, MonitorEnumProc(_cb), 0)
@@ -317,8 +336,63 @@ def enumerate_monitors() -> list[geo.Rect]:
             return ordered
     except Exception:  # noqa: BLE001
         pass
-    spi = _primary_workarea_fallback()
-    return [spi] if spi is not None else fallback
+    return fallback
+
+
+def enumerate_monitors() -> list[geo.Rect]:
+    """枚举当前 Windows 所有显示器逻辑工作区（rcWork 排除任务栏，已按 DPI 归一化对齐 pywebview）。"""
+    return [m.rect for m in enumerate_monitor_infos()]
+
+
+def pick_monitor_info(rect: geo.Rect, monitors: list[MonitorInfo]) -> MonitorInfo | None:
+    if not monitors:
+        return None
+    idx = geo.pick_monitor(rect, [m.rect for m in monitors])
+    return monitors[idx]
+
+
+def restore_rect_with_monitor(
+    saved: dict[str, Any] | None,
+    default: geo.Rect,
+    monitor_infos: list[MonitorInfo],
+    *,
+    force_size: tuple[int, int] | None = None,
+    margin: int = 4,
+) -> tuple[geo.Rect, str]:
+    """按逻辑坐标 + 显示器标识恢复窗口位置；副屏拔掉后自动夹取至主屏可见工作区。"""
+    if not monitor_infos:
+        return default, "DISPLAY_PRIMARY"
+    primary = next((m for m in monitor_infos if m.is_primary), monitor_infos[0])
+
+    if not isinstance(saved, dict):
+        clamped = geo.clamp_to_monitor(default, primary.rect, margin=margin)
+        return clamped, primary.device_id
+
+    try:
+        sx = int(saved["x"])
+        sy = int(saved["y"])
+        sw = int(force_size[0]) if force_size is not None else max(120, int(saved["w"]))
+        sh = int(force_size[1]) if force_size is not None else max(120, int(saved["h"]))
+    except (KeyError, TypeError, ValueError):
+        clamped = geo.clamp_to_monitor(default, primary.rect, margin=margin)
+        return clamped, primary.device_id
+
+    candidate = geo.Rect(sx, sy, sw, sh)
+    saved_mon_id = str(saved.get("monitor_id") or "").strip()
+    if saved_mon_id:
+        matched = next((m for m in monitor_infos if m.device_id == saved_mon_id), None)
+        if matched is not None:
+            return geo.clamp_to_monitor(candidate, matched.rect, margin=margin), matched.device_id
+        # 副屏已拔掉：自动夹取到主屏工作区可见范围（保持逻辑尺寸不变）
+        return geo.clamp_to_monitor(candidate, primary.rect, margin=margin), primary.device_id
+
+    # 旧版未记录 monitor_id：按当前多屏可见性自动夹取并补齐显示器标识
+    all_rects = [m.rect for m in monitor_infos]
+    if geo.is_visible(candidate, all_rects):
+        idx = geo.pick_monitor(candidate, all_rects)
+        chosen = monitor_infos[idx]
+        return geo.clamp_to_monitor(candidate, chosen.rect, margin=margin), chosen.device_id
+    return geo.clamp_to_monitor(candidate, primary.rect, margin=margin), primary.device_id
 
 
 def clamp_into_workarea(rect: geo.Rect, monitors: list[geo.Rect], *, margin: int = 4) -> geo.Rect:

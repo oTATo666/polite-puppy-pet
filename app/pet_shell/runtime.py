@@ -29,13 +29,25 @@ from app.core import config, logging_setup, paths, resources
 from app.pet_shell import geometry as geo
 from app.pet_shell import hotkeys
 from app.pet_shell.bridge import DEFAULT_PET_SIZE_PRESET, PET_SIZE_PRESETS, PetBridge
+from app.pet_shell.hit_region import (
+    AlphaUnionMask,
+    PetInteractionLoop,
+    Win32RegionController,
+    is_system_quiet_or_locked,
+)
 from app.pet_shell.shell import PetShell, probe_gui
 from app.pet_shell.win32_hotkey import (
     SingleInstanceMutex,
     Win32HotkeyListener,
     clamp_into_workarea,
+    enumerate_monitor_infos,
     enumerate_monitors,
+    get_pywebview_hwnd,
+    get_window_dpi,
+    logical_to_physical_px,
+    pick_monitor_info,
     probe_win32_hotkey,
+    restore_rect_with_monitor,
 )
 
 UI_DIR = resources.resource_path(Path("app") / "pet_shell" / "ui")
@@ -91,6 +103,7 @@ ALLOWED_BRIDGE_METHODS: frozenset[str] = frozenset({
     "hub_open_link",
     "get_diagnostics",
     "report_pet_diagnostic",
+    "pet_ui_state",
 })
 
 
@@ -362,7 +375,8 @@ class GuiRuntime:
         if not self.cfg_path.exists():
             config.save_config(self.cfg_path, self.cfg)
 
-        self.monitors = enumerate_monitors()
+        self.monitor_infos = enumerate_monitor_infos()
+        self.monitors = [m.rect for m in self.monitor_infos]
         primary = self.monitors[0]
         preset = str(self.cfg.get("pet_window", {}).get("size_preset") or DEFAULT_PET_SIZE_PRESET)
         pet_px = PET_SIZE_PRESETS.get(preset, PET_SIZE_PRESETS[DEFAULT_PET_SIZE_PRESET])
@@ -378,10 +392,19 @@ class GuiRuntime:
             DEFAULT_PANEL_SIZE[0],
             DEFAULT_PANEL_SIZE[1],
         )
-        restored_pet = _restore_rect(self.cfg, "pet", pet_default, self.monitors)
-        # AG-1D：用真实宽高完整夹取进 rcWork 工作区（排除任务栏），确保重启绝不掉到任务栏后面
-        self.pet_rect = clamp_into_workarea(geo.Rect(restored_pet.x, restored_pet.y, pet_px, pet_px), self.monitors)
-        self.panel_rect = _restore_rect(self.cfg, "panel", panel_default, self.monitors)
+        win_sec = self.cfg.get("window_state", {})
+        # AG-6b D10：按逻辑坐标 + 显示器标识恢复位置；副屏拔掉后自动夹取至主屏工作区
+        self.pet_rect, self._pet_monitor_id = restore_rect_with_monitor(
+            win_sec.get("pet"),
+            pet_default,
+            self.monitor_infos,
+            force_size=(pet_px, pet_px),
+        )
+        self.panel_rect, self._panel_monitor_id = restore_rect_with_monitor(
+            win_sec.get("panel"),
+            panel_default,
+            self.monitor_infos,
+        )
 
         skin_cfg = self.cfg.get("skin", {})
         self.bundled_skins_dir = resources.bundled_skins_dir()
@@ -407,6 +430,7 @@ class GuiRuntime:
         self._legacy_host: Any = None
         self._legacy_mode = False
         self._hotkey_listener = Win32HotkeyListener()
+        self._interaction_loop: PetInteractionLoop | None = None
         self._tray = None
         self._pet_win = None
         self._panel_win = None
@@ -464,8 +488,76 @@ class GuiRuntime:
             else:
                 win.show()
                 self._pet_visible = True
+            if self._interaction_loop is not None:
+                self._interaction_loop.step_once()
         except Exception:  # noqa: BLE001
             pass
+
+    def _on_pet_pause_change(self, paused: bool, reason: str) -> None:
+        self.logger.info("[ag6b] pet animation/poll paused=%s reason=%s", paused, reason)
+        win = self._pet_win
+        if win is None or self._exiting:
+            return
+        try:
+            win.evaluate_js(
+                f"window.__ppnSetPaused && window.__ppnSetPaused({json.dumps(bool(paused))}, {json.dumps(str(reason))})"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_pet_ui_state(
+        self,
+        menu_open: bool | None,
+        bubble_visible: bool | None,
+        dragging: bool | None,
+    ) -> dict[str, Any]:
+        loop = self._interaction_loop
+        if loop is None:
+            return {"mode": "full"}
+        return loop.set_ui_state(
+            menu_open=menu_open,
+            bubble_visible=bubble_visible,
+            dragging=dragging,
+        )
+
+    def _refresh_pet_hit_mask(self) -> None:
+        loop = self._interaction_loop
+        if loop is None or self.bridge is None or self._exiting:
+            return
+        frame = self.shell.current_frame(self.bridge.activity)
+        if frame is None or not frame.is_file():
+            loop.set_mask(None)
+            return
+        hwnd = loop.controller.hwnd
+        dpi = get_window_dpi(hwnd) if hwnd else 96
+        scale = max(1.0, dpi / 96.0)
+        phys_w = logical_to_physical_px(self.pet_rect.w, dpi)
+        phys_h = logical_to_physical_px(self.pet_rect.h, dpi)
+        mask = AlphaUnionMask.from_file(
+            frame,
+            phys_w,
+            phys_h,
+            padding_px=int(round(6 * scale)),
+            shadow_pad_px=int(round(6 * scale)),
+        )
+        loop.set_mask(mask)
+
+    def _start_pet_interaction(self) -> None:
+        if self._exiting or self._pet_win is None:
+            return
+        hwnd = get_pywebview_hwnd(self._pet_win)
+        if not hwnd:
+            return
+        controller = Win32RegionController(hwnd)
+        loop = PetInteractionLoop(
+            controller,
+            quiet_fn=lambda: is_system_quiet_or_locked(hwnd),
+            visible_fn=lambda: bool(self._pet_visible),
+            on_pause_change=self._on_pet_pause_change,
+        )
+        self._interaction_loop = loop
+        self._refresh_pet_hit_mask()
+        loop.start()
 
     def pet_bubble(self, text: str) -> None:
         """把窗口 B 的回复同步到窗口 A 桌宠短气泡。"""
@@ -516,6 +608,7 @@ class GuiRuntime:
             win.resize(px, px)
             if reposition:
                 win.move(self.pet_rect.x, self.pet_rect.y)
+            self._refresh_pet_hit_mask()
         except Exception as exc:  # noqa: BLE001
             self.logger.warning("_apply_pet_client_size 失败：%s", type(exc).__name__)
 
@@ -548,6 +641,7 @@ class GuiRuntime:
             self.logger.warning("reset_windows 失败：%s", type(exc).__name__)
 
     def _on_skin_changed(self, state: dict[str, Any]) -> None:
+        self._refresh_pet_hit_mask()
         payload = json.dumps(state, ensure_ascii=False)
         if self._pet_win is not None and not self._exiting:
             try:
@@ -663,7 +757,14 @@ class GuiRuntime:
                 return
             self._exiting = True
         self.logger.info("GUI 正在优雅退出...")
-        # 0. 先停止外置曲库播放、诺言只读轮询与 :7205 只读状态服务（1s 内回收线程与端口）
+        # 0. 先停止外置曲库播放、诺言只读轮询、:7205 只读状态服务与 30Hz 交互协调器（1s 内回收）
+        loop = self._interaction_loop
+        self._interaction_loop = None
+        if loop is not None:
+            try:
+                loop.stop(timeout=1.0)
+            except Exception:  # noqa: BLE001
+                pass
         if self.bridge is not None:
             try:
                 self.bridge.stop_song()
@@ -739,6 +840,7 @@ class GuiRuntime:
             on_pick_zip=self._pick_zip_dialog,
             on_pet_resize=self.resize_pet,
             on_pet_bubble=self.pet_bubble,
+            on_pet_ui_state=self._on_pet_ui_state,
             data_dir_resolution=self.data_dir_resolution,
             init_elapsed_ms=init_ms,
             asset_server_fallback=server_fallback,
@@ -835,8 +937,18 @@ class GuiRuntime:
             if self._exiting or self._panel_win is None or self.bridge is None:
                 return
             try:
+                self.monitor_infos = enumerate_monitor_infos()
+                self.monitors = [m.rect for m in self.monitor_infos]
+                r = geo.Rect(
+                    int(self._panel_win.x),
+                    int(self._panel_win.y),
+                    int(self._panel_win.width),
+                    int(self._panel_win.height),
+                )
+                mon = pick_monitor_info(r, self.monitor_infos)
+                self._panel_monitor_id = mon.device_id if mon else ""
                 self.bridge.save_window_rect(
-                    "panel", self._panel_win.x, self._panel_win.y, self._panel_win.width, self._panel_win.height
+                    "panel", r.x, r.y, r.w, r.h, monitor_id=self._panel_monitor_id
                 )
             except Exception:  # noqa: BLE001
                 pass
@@ -845,15 +957,22 @@ class GuiRuntime:
             if self._exiting or self._pet_win is None or self.bridge is None:
                 return
             try:
+                self.monitor_infos = enumerate_monitor_infos()
+                self.monitors = [m.rect for m in self.monitor_infos]
                 px = self.pet_rect.w
                 safe = clamp_into_workarea(geo.Rect(int(self._pet_win.x), int(self._pet_win.y), px, px), self.monitors)
+                mon = pick_monitor_info(safe, self.monitor_infos)
+                self._pet_monitor_id = mon.device_id if mon else ""
                 self.pet_rect = safe
-                self.bridge.save_window_rect("pet", safe.x, safe.y, px, px)
+                self.bridge.save_window_rect(
+                    "pet", safe.x, safe.y, px, px, monitor_id=self._pet_monitor_id
+                )
             except Exception:  # noqa: BLE001
                 pass
 
         def _on_pet_loaded() -> None:
             self._wire_drag_drop(self._pet_win)
+            self._start_pet_interaction()
 
         self._panel_win.events.closing += _on_panel_closing
         self._panel_win.events.moved += _save_panel_geom
