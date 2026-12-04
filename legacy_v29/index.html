@@ -4824,9 +4824,32 @@
     for (var i = 0; i < list.length; i++) if (list[i].active) cur = list[i];
     cur = cur || list[0];
     if (tip) {
+      var stLabel = (data && data.clone_status && data.clone_status.label) ? (" · " + data.clone_status.label) : "";
       tip.textContent = "当前：" + cur.name + " · 预生成台词 " + cur.bank + " 条 · 参考 " +
-        (cur.ref_seconds == null ? "?" : cur.ref_seconds) + "s · 换音色不用重启";
+        (cur.ref_seconds == null ? "?" : cur.ref_seconds) + "s" + stLabel;
     }
+    pollCloneVoiceStatus();
+  }
+  var _clonePollTimer = null;
+  function pollCloneVoiceStatus() {
+    var tip = $("voiceTip2");
+    if (!tip) return;
+    fetch("/api/voice/diag?t=" + Date.now(), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var cs = j && j.clone_status;
+        if (!cs || !cs.label) return;
+        var base = (tip.textContent || "").split(" ｜ ")[0];
+        tip.textContent = base + " ｜ " + cs.label;
+        if (cs.state === "warming") {
+          if (_clonePollTimer) clearTimeout(_clonePollTimer);
+          _clonePollTimer = setTimeout(pollCloneVoiceStatus, 3000);
+        } else if (_clonePollTimer) {
+          clearTimeout(_clonePollTimer);
+          _clonePollTimer = null;
+        }
+      })
+      .catch(function () {});
   }
   function loadVoices() {
     var api = window.pywebview && pywebview.api;

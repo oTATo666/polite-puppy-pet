@@ -11131,13 +11131,14 @@ def voice_diag() -> dict[str, Any]:
 
     # 克隆服务在不在（语音"不出声"十有八九是这里挂了）
     try:
-        url = (os.environ.get("VOICE_TTS_URL") or "").strip()
-        info["clone_url"] = url
-        if url:
-            host, port = _split_tts_url(url)
-            info["clone_up"] = _port_listening(host, port)
+        st = clone_service_status()
+        info["clone_url"] = st.get("url") or (os.environ.get("VOICE_TTS_URL") or "").strip()
+        info["clone_up"] = bool(st.get("up"))
+        info["clone_ready"] = bool(st.get("ready"))
+        info["clone_status"] = st
     except Exception as exc:
         info["clone_up"] = False
+        info["clone_ready"] = False
         info["clone_error"] = str(exc)
 
     # 克隆模型在不在：服务起来了但模型文件缺失时，严格模式**不会**回退系统音，
@@ -11696,8 +11697,8 @@ class VoicePack:
     # ---------- 原句精确匹配 ----------
     @staticmethod
     def _norm_key(s: str) -> str:
-        """标点/空白归一：short_speech 会把「。」换成「，」，不归一就永远匹配不上。"""
-        s = re.sub(r"[\s，。！？、；：,.!?;:~～]+", "", str(s or ""))
+        """标点/空白归一：short_speech 会把「。」换成「，」，去全/半角标点与空白后精准匹配。"""
+        s = re.sub(r"[\s，。！？、；：,.!?;:~～…—\-“”‘’\"\'「」『』（）()【】\[\]《》<>·`]+", "", str(s or ""))
         return s.lower()
 
     def match_text(self, text: str) -> Path | None:
@@ -11822,6 +11823,120 @@ def _port_listening(host: str, port: int) -> bool:
 
 
 _CLONE_SERVER_PROC: subprocess.Popen | None = None
+DEFAULT_LOCAL_F5_URL = "http://127.0.0.1:9880/v1/audio/speech"
+
+
+def _active_ref_wav() -> Path | None:
+    """定位外置 voices/profiles/<active>/ref.wav（优先当前激活音色，其次小狗）。"""
+    vroot = voices_dir()
+    prof = active_voice_profile()
+    pid = str(prof.get("id") or "小狗").strip() or "小狗"
+    for cand in (
+        vroot / "profiles" / pid / str(prof.get("ref") or "ref.wav"),
+        vroot / "profiles" / pid / "ref.wav",
+        vroot / "profiles" / "小狗" / "ref.wav",
+    ):
+        try:
+            if cand.is_file():
+                return cand.resolve()
+        except OSError:
+            continue
+    return None
+
+
+def default_clone_ready() -> bool:
+    """本机是否具备无感启动 F5 克隆语音的条件：voice-clone-env + 外置 ref.wav + f5_server.py。"""
+    return (
+        clone_python() is not None
+        and _active_ref_wav() is not None
+        and (tools_dir() / "f5_server.py").is_file()
+    )
+
+
+def auto_configure_clone_tts() -> str:
+    """AG-6f：本机具备克隆条件时自动配置默认本地 F5 接口（不覆盖用户已有 VOICE_TTS_URL）。"""
+    cur = (os.environ.get("VOICE_TTS_URL") or "").strip()
+    if cur:
+        return cur
+    if default_clone_ready():
+        os.environ["VOICE_TTS_URL"] = DEFAULT_LOCAL_F5_URL
+        os.environ.setdefault("VOICE_TTS_MODEL", "f5")
+        os.environ.setdefault("VOICE_TTS_VOICE", str(active_voice_profile().get("id") or "小狗"))
+        os.environ.setdefault("VOICE_CLONE_ALWAYS", "1")
+        return DEFAULT_LOCAL_F5_URL
+    return ""
+
+
+def clone_service_status() -> dict[str, Any]:
+    """查询本地 F5 克隆服务状态，供窗口 B 状态条展示「预热中… → 已就绪（小狗克隆声）」。"""
+    url = (os.environ.get("VOICE_TTS_URL") or "").strip()
+    if not url and default_clone_ready():
+        url = DEFAULT_LOCAL_F5_URL
+    prof_name = str(active_voice_profile().get("name") or active_voice_profile().get("id") or "小狗")
+    proc_alive = _CLONE_SERVER_PROC is not None and _CLONE_SERVER_PROC.poll() is None
+    if not url:
+        return {
+            "state": "off",
+            "label": f"{prof_name}原声短句包模式",
+            "up": False,
+            "ready": False,
+            "url": "",
+            "voice": prof_name,
+        }
+    try:
+        host, port = _split_tts_url(url)
+    except ValueError:
+        return {"state": "off", "label": f"{prof_name}原声短句包模式", "up": False, "ready": False, "url": url, "voice": prof_name}
+    if host in ("127.0.0.1", "localhost") and _port_listening(host, port):
+        try:
+            base = url.split("/v1/")[0].split("/tts")[0]
+            with _loopback_opener().open(base + "/health", timeout=1.5) as resp:
+                hd = json.loads(resp.read().decode("utf-8") or "{}")
+            if hd.get("ready"):
+                return {
+                    "state": "ready",
+                    "label": f"已就绪（{prof_name}克隆声）",
+                    "up": True,
+                    "ready": True,
+                    "url": url,
+                    "voice": prof_name,
+                    "device": hd.get("device") or "",
+                }
+            return {
+                "state": "warming",
+                "label": "克隆语音预热中…",
+                "up": True,
+                "ready": False,
+                "url": url,
+                "voice": prof_name,
+                "error": hd.get("error") or "",
+            }
+        except Exception:
+            return {
+                "state": "warming",
+                "label": "克隆语音预热中…",
+                "up": True,
+                "ready": False,
+                "url": url,
+                "voice": prof_name,
+            }
+    if proc_alive:
+        return {
+            "state": "warming",
+            "label": "克隆语音预热中…",
+            "up": False,
+            "ready": False,
+            "url": url,
+            "voice": prof_name,
+        }
+    return {
+        "state": "off",
+        "label": f"{prof_name}原声短句包模式",
+        "up": False,
+        "ready": False,
+        "url": url,
+        "voice": prof_name,
+    }
 
 
 def clone_python() -> Path | None:
@@ -11854,9 +11969,9 @@ def clone_python() -> Path | None:
 
 
 def launch_clone_service(force: bool = False) -> bool:
-    """按需拉起本机 F5-TTS 独立子进程（仅绑 127.0.0.1，加载外置 user_data/voices/）。"""
+    """按需/开机自动拉起本机 F5-TTS 隐藏子进程（CREATE_NO_WINDOW，仅绑 127.0.0.1，加载外置 user_data/voices/）。"""
     global _CLONE_SERVER_PROC
-    url = (os.environ.get("VOICE_TTS_URL") or "").strip()
+    url = (os.environ.get("VOICE_TTS_URL") or "").strip() or auto_configure_clone_tts()
     if not url:
         return False
     try:
@@ -11867,12 +11982,15 @@ def launch_clone_service(force: bool = False) -> bool:
         return False
     if not force and _port_listening(host, port):
         return True
+    if not force and _CLONE_SERVER_PROC is not None and _CLONE_SERVER_PROC.poll() is None:
+        return True
 
     env_py = clone_python()
     server = tools_dir() / "f5_server.py"
-    if env_py is None or not server.is_file():
-        log.info("找不到 F5 服务环境/脚本（F5_PYTHON 未设置，或缺 %s），跳过自动拉起",
-                 server.name)
+    ref_wav = _active_ref_wav()
+    if env_py is None or not server.is_file() or ref_wav is None:
+        log.info("F5 自动拉起条件未满足（py=%s, server=%s, ref=%s），保持真小狗原声短句包",
+                 bool(env_py), server.is_file(), bool(ref_wav))
         return False
     try:
         flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -11880,6 +11998,7 @@ def launch_clone_service(force: bool = False) -> bool:
                  | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
         child_env = dict(os.environ)
         child_env["PUPPY_VOICES_DIR"] = str(voices_dir())
+        child_env.setdefault("F5_CACHE_DIR", str(voices_dir().parent / ".voice_cache"))
         _CLONE_SERVER_PROC = subprocess.Popen(
             [
                 str(env_py),
@@ -11896,7 +12015,7 @@ def launch_clone_service(force: bool = False) -> bool:
             env=child_env,
             creationflags=flags,
         )
-        log.info("已拉起克隆 TTS 服务：%s (pid=%s, voices=%s)", url, _CLONE_SERVER_PROC.pid, voices_dir())
+        log.info("已后台静默拉起克隆 TTS 服务：%s (pid=%s, voices=%s)", url, _CLONE_SERVER_PROC.pid, voices_dir())
         return True
     except Exception:
         log.warning("拉起克隆 TTS 服务失败（可手动启动 f5_server.py）", exc_info=True)
@@ -12608,9 +12727,10 @@ class SpeechEngine:
         self.read_mode = (os.environ.get("VOICE_READ_MODE") or "read").strip().lower()
         if self.read_mode not in ("read", "clone", "intent"):
             self.read_mode = "read"
-        # 系统 SAPI 当"读原文"的嗓子。有中文语音包才有意义，
-        # 没装中文嗓子时 _sapi_speak 会自己返回 False。
-        self.sapi_enabled = env_flag("VOICE_ALLOW_SYSTEM", True)
+        # AG-6f：默认禁用 Windows SAPI 系统机械音兜底（绝不冒充小狗说话），
+        # 仅当用户在配置/环境变量中显式开启 VOICE_ALLOW_SYSTEM=1 时才允许回落 SAPI。
+        self.allow_sapi_fallback = env_flag("VOICE_ALLOW_SYSTEM", False)
+        self.sapi_enabled = self.allow_sapi_fallback
         # 系统嗓子的音色贴近：Huihui 基频约 190Hz，参考录音约 242Hz，
         # 用 SSML 的 prosody 抬一点音高、稍快一点，听起来更像克隆音色。
         self._pitch = os.environ.get("VOICE_SAPI_PITCH", "+16")
@@ -12622,8 +12742,8 @@ class SpeechEngine:
         self.clone = CloneTTS()
         # 克隆合成策略：
         #   VOICE_CLONE_ALWAYS=1 → 所有自由文本都交给克隆（GPU 上 1 秒内，用户要求全程克隆音色）
-        #   否则退回旧闸门 VOICE_CLONE_MAX_CHARS（0=不用克隆）
-        self.clone_always = env_flag("VOICE_CLONE_ALWAYS", False)
+        #   若已自动/手动配置本地克隆接口，默认开启 clone_always。
+        self.clone_always = env_flag("VOICE_CLONE_ALWAYS", self.clone.ready())
         try:
             self.clone_max = int(os.environ.get("VOICE_CLONE_MAX_CHARS", "0") or "0")
         except ValueError:
@@ -12994,18 +13114,20 @@ class SpeechEngine:
                 log.info("播报引擎=clone model=%s voice=%s chars=%d",
                          self.clone.model, self.clone.voice, len(clone_text))
                 return got
-            log.warning("克隆合成失败或超时，转入第 3 层永不哑巴兜底：%s", got.get("message"))
+            log.warning("克隆合成未就绪或超时，转入真小狗原声短句包兜底：%s", got.get("message"))
 
-        # 5) 第 3 层（永不哑巴兜底）：F5 未启动或超时时平滑回落本地轻 TTS（SAPI）> 小狗原声短句包
-        if read_text and self.sapi_enabled and self._sapi_speak(read_text):
-            log.info("播报引擎=sapi-fallback（F5 未就绪或超时平滑回落）")
-            return {
-                "ok": True,
-                "duration": estimate_speech_seconds(read_text),
-                "voice": self._voice or "系统中文",
-                "engine": "sapi-fallback",
-            }
+        # 5) 第 3 层（真小狗原声兜底，默认绝不走 Windows SAPI 系统机械音）：
+        #    F5 预热中或无 GPU 时，优先按情绪/语义从外置 profiles/小狗/ 播一条真小狗 wav。
         if self.pack.name and clean:
+            if intent:
+                played, seconds = self.pack.play(intent, "")
+                if played:
+                    return {
+                        "ok": True,
+                        "duration": seconds,
+                        "voice": f"pack:{self.pack.name}",
+                        "engine": "pack-fallback",
+                    }
             smart_wav = self._pick_smart_pack_clip(clean)
             if smart_wav is not None:
                 played, seconds = self.pack.play_text(smart_wav)
@@ -13016,6 +13138,26 @@ class SpeechEngine:
                         "voice": f"pack:{self.pack.name}",
                         "engine": "pack-fallback",
                     }
+            # 若智能关键词未命中，按 manifest.json -> lines 情绪桶兜底一条真小狗短句
+            for bucket in ("greet", "click", "bye", "dizzy"):
+                played, seconds = self.pack.play(bucket, "")
+                if played:
+                    return {
+                        "ok": True,
+                        "duration": seconds,
+                        "voice": f"pack:{self.pack.name}",
+                        "engine": "pack-fallback",
+                    }
+
+        # 仅当用户显式开启 allow_sapi_fallback（VOICE_ALLOW_SYSTEM=1）时才允许回落 SAPI
+        if read_text and self.allow_sapi_fallback and self.sapi_enabled and self._sapi_speak(read_text):
+            log.info("播报引擎=sapi-fallback（用户显式开启 VOICE_ALLOW_SYSTEM）")
+            return {
+                "ok": True,
+                "duration": estimate_speech_seconds(read_text),
+                "voice": self._voice or "系统中文",
+                "engine": "sapi-fallback",
+            }
 
         # 6) 极端无可用音频设备时返回 silent（不抛异常）
         log.debug("无可用发声引擎，保持安静（%d 字）", len(clean))

@@ -57,16 +57,28 @@ def _patch_torchaudio():
 _patch_torchaudio()
 
 APP_DIR = Path(__file__).resolve().parent.parent
-CACHE = APP_DIR / ".voice_cache"
+
+
+def _resolve_cache_dir() -> Path:
+    env_cache = (os.environ.get("F5_CACHE_DIR") or "").strip()
+    if env_cache:
+        return Path(env_cache).expanduser().resolve()
+    env_voices = (os.environ.get("PUPPY_VOICES_DIR") or "").strip()
+    if env_voices:
+        return Path(env_voices).expanduser().resolve().parent / ".voice_cache"
+    return APP_DIR / ".voice_cache"
+
+
+CACHE = _resolve_cache_dir()
 F5_DIR = CACHE / "f5"
 CKPT = F5_DIR / "F5TTS_v1_Base" / "model_1250000.safetensors"
 VOCOS_DIR = F5_DIR / "vocos"
-REF_AUDIO = CACHE / "ref_clean.wav" or (CACHE / "ref_clean.wav")
+REF_AUDIO = CACHE / "ref_clean.wav"
 REF_TEXT_FILE = CACHE / "ref_text.txt"
 
 
 def _fallback_ref() -> Path:
-    """参考音频的兜底位置：F5_REF_WAV > 音色档案里的 ref.wav。
+    """参考音频的兜底位置：F5_REF_WAV > 外置 PUPPY_VOICES_DIR > 音色档案里的 ref.wav。
 
     原来这里写死了作者本机的绝对路径（含用户名），换台机器就找不到，
     也把用户名泄在源码里。现在只认环境变量与程序目录内的相对位置。
@@ -75,6 +87,11 @@ def _fallback_ref() -> Path:
     if raw:
         p = Path(raw).expanduser()
         return p if p.is_absolute() else APP_DIR / p
+    env_voices = (os.environ.get("PUPPY_VOICES_DIR") or "").strip()
+    if env_voices:
+        ext_ref = Path(env_voices).expanduser().resolve() / "profiles" / "小狗" / "ref.wav"
+        if ext_ref.is_file():
+            return ext_ref
     return APP_DIR / "voices" / "profiles" / "小狗" / "ref.wav"
 
 
@@ -159,18 +176,35 @@ def _load_engine():
 
     cls, arch, model_cfg = _model_cls()
     t0 = time.time()
-    print(f"[f5] 加载模型 {CKPT.name} @ {DEVICE} ...", flush=True)
+    ckpt_path = str(CKPT)
+    if not CKPT.is_file():
+        try:
+            from huggingface_hub import hf_hub_download
+            try:
+                ckpt_path = hf_hub_download("SWivid/F5-TTS", "F5TTS_v1_Base/model_1250000.safetensors", local_files_only=True)
+            except Exception:
+                ckpt_path = hf_hub_download("SWivid/F5-TTS", "F5TTS_v1_Base/model_1250000.safetensors")
+        except Exception:
+            from cached_path import cached_path
+            ckpt_path = str(cached_path("hf://SWivid/F5-TTS/F5TTS_v1_Base/model_1250000.safetensors"))
+    print(f"[f5] 加载模型 {Path(ckpt_path).name} @ {DEVICE} ...", flush=True)
     model = load_model(
-        cls, arch, str(CKPT),
+        cls, arch, ckpt_path,
         mel_spec_type="vocos",
         vocab_file="",  # 用内置 vocab
         device=DEVICE,
     )
-    print(f"[f5] 加载声码器 vocos @ {VOCOS_DIR} ...", flush=True)
-    vocoder = load_vocoder(
-        vocoder_name="vocos", is_local=True,
-        local_path=str(VOCOS_DIR), device=DEVICE,
-    )
+    if (VOCOS_DIR / "config.yaml").is_file():
+        print(f"[f5] 加载声码器 vocos @ {VOCOS_DIR} ...", flush=True)
+        vocoder = load_vocoder(
+            vocoder_name="vocos", is_local=True,
+            local_path=str(VOCOS_DIR), device=DEVICE,
+        )
+    else:
+        print(f"[f5] 加载声码器 vocos（HF 本地缓存）@ {DEVICE} ...", flush=True)
+        vocoder = load_vocoder(
+            vocoder_name="vocos", is_local=False, device=DEVICE,
+        )
     print(f"[f5] 引擎就绪，耗时 {time.time() - t0:.1f}s", flush=True)
     _engine = (model, vocoder)
     return _engine

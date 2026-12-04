@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         logger = logging_setup.setup_logging(data_dir)
         host = LegacyV29Host(data_dir)
         try:
-            base_url = host.start()
+            base_url = host.start(auto_start_clone=False)
             token = host.api_token
             port = urlsplit(base_url).port or 0
             checks = [

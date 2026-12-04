@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -241,14 +243,32 @@ class LegacyV29Host:
     def api_token(self) -> str:
         return str(getattr(self._mod, "API_TOKEN", "")) if self._mod else ""
 
-    def start(self) -> str:
-        """启动旧版 LocalServer 并返回 http://127.0.0.1:<port>；不拉起旧版窗口与托盘。"""
+    def start(self, *, auto_start_clone: bool = True) -> str:
+        """启动旧版 LocalServer 并返回 http://127.0.0.1:<port>；不拉起旧版窗口与托盘。
+
+        AG-6f：若本机具备 voice-clone-env + 外置 ref.wav，自动配置默认本地 F5 接口，
+        并在后台线程静默拉起 f5_server.py（CREATE_NO_WINDOW，不阻塞 GUI 启动）。
+        """
         if self._started:
             return self.base_url
         self._mod = load_legacy_module(self.data_dir)
+        if hasattr(self._mod, "auto_configure_clone_tts"):
+            try:
+                self._mod.auto_configure_clone_tts()
+            except Exception:  # noqa: BLE001
+                pass
         self.app = self._mod.PetApp(no_tray=True, debug=False)
         self.port = int(self.app.server.start())
         self._started = True
+        if auto_start_clone and (os.environ.get("PUPPY_DISABLE_AUTO_F5") or "").strip().lower() not in ("1", "true", "yes"):
+            mod = self._mod
+            if hasattr(mod, "launch_clone_service"):
+                def _bg_launch() -> None:
+                    try:
+                        mod.launch_clone_service()
+                    except Exception:  # noqa: BLE001
+                        _LOG.debug("后台自动拉起 F5 服务忽略异常", exc_info=True)
+                threading.Thread(target=_bg_launch, name="f5-auto-start", daemon=True).start()
         return self.base_url
 
     def attach_panel_window(self, panel_win: Any) -> None:

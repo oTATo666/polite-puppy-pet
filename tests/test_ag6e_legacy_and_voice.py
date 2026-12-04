@@ -90,8 +90,8 @@ def test_01_frozen_mode_meipass_legacy_server_200_ok_and_super_pack(monkeypatch,
         assert mod.UI_FX_CSS.is_file()
         assert mod.UI_FX_JS.is_file()
 
-        # 启动真实 LocalServer
-        base_url = host.start()
+        # 启动真实 LocalServer（单测不拉起真实外部 F5 子进程）
+        base_url = host.start(auto_start_clone=False)
         token = host.api_token
         port = urlsplit(base_url).port
         assert port and port > 0
@@ -192,16 +192,18 @@ def test_03_three_layer_voice_chain_and_f5_subprocess_cleanup(monkeypatch, tmp_p
             r2 = speech.speak("这是一句全新的任意对话内容测试")
             assert r2["ok"] is True and r2["engine"] == "clone"
 
-            # 3) 第 3 层（永不哑巴兜底）：F5 合成失败/超时 → 平滑回落 sapi-fallback 或 pack-fallback
+            # 3) 第 3 层（AG-6f 默认禁用 SAPI 机械音）：F5 合成失败/超时 → 平滑回落真小狗原声短句包 pack-fallback
             monkeypatch.setattr(speech.clone, "speak", lambda t: {"ok": False, "message": "timeout"})
-            monkeypatch.setattr(speech, "_sapi_speak", lambda t: True)
             r3 = speech.speak("另一句测试三层兜底回落的对话内容")
-            assert r3["ok"] is True and r3["engine"] == "sapi-fallback"
+            assert r3["ok"] is True and r3["engine"] == "pack-fallback"
 
-            # 若 SAPI 也不可用 → 平滑回落 pack-fallback（绝不哑巴报错）
-            monkeypatch.setattr(speech, "_sapi_speak", lambda t: False)
-            r4 = speech.speak("再测一次无系统语音时回落原声短句包")
-            assert r4["ok"] is True and r4["engine"] == "pack-fallback"
+            # 仅当用户显式开启 allow_sapi_fallback 且无短句包时才回落 sapi-fallback
+            speech.allow_sapi_fallback = True
+            speech.sapi_enabled = True
+            speech.pack.name = ""
+            monkeypatch.setattr(speech, "_sapi_speak", lambda t: True)
+            r4 = speech.speak("再测一次显式开启系统语音时的回落")
+            assert r4["ok"] is True and r4["engine"] == "sapi-fallback"
         finally:
             speech.shutdown()
 
