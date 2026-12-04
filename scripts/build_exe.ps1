@@ -56,10 +56,14 @@ $excludeExts = @('*.wav', '*.mp3', '*.flac', '*.ogg', '*.onnx', '*.pth', '*.pt',
 Step ("禁运目录：" + ($excludeDirs -join ', '))
 Step ("禁运后缀：" + ($excludeExts -join ', '))
 
+$iconFile = Join-Path $repo 'assets\icons\polite_puppy.ico'
+if (-not (Test-Path $iconFile)) { Fail "找不到应用图标：$iconFile" }
+
 $pyiArgs = @(
     '-m', 'PyInstaller',
     '--noconfirm', '--clean', '--onedir', '--windowed',
     '--name', 'PolitePuppyNext',
+    '--icon', $iconFile,
     '--paths', '.',
     '--collect-submodules', 'keyring.backends',
     '--collect-all', 'webview',
@@ -69,6 +73,7 @@ $pyiArgs = @(
     '--add-data', ((Join-Path $repo 'app\pet_shell\ui') + ';app\pet_shell\ui'),
     '--add-data', ((Join-Path $repo 'app\pet_shell\defaults') + ';app\pet_shell\defaults'),
     '--add-data', ((Join-Path $repo 'app\pet_shell\bundled_skins') + ';app\pet_shell\bundled_skins'),
+    '--add-data', ((Join-Path $repo 'assets\icons') + ';assets\icons'),
     '--add-data', ((Join-Path $repo 'app\core\migrations') + ';app\core\migrations'),
     '--add-data', ((Join-Path $repo 'app\assistant\verify_profiles') + ';app\assistant\verify_profiles'),
     '--add-data', ((Join-Path $repo 'legacy_v29') + ';legacy_v29'),

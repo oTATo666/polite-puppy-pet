@@ -37,8 +37,11 @@ from app.pet_shell.hit_region import (
 )
 from app.pet_shell.shell import PetShell, probe_gui
 from app.pet_shell.win32_hotkey import (
+    APP_USER_MODEL_ID,
     SingleInstanceMutex,
     Win32HotkeyListener,
+    WindowIconHandle,
+    apply_window_icon,
     clamp_into_workarea,
     enumerate_monitor_infos,
     enumerate_monitors,
@@ -48,6 +51,7 @@ from app.pet_shell.win32_hotkey import (
     pick_monitor_info,
     probe_win32_hotkey,
     restore_rect_with_monitor,
+    set_app_user_model_id,
 )
 
 UI_DIR = resources.resource_path(Path("app") / "pet_shell" / "ui")
@@ -338,16 +342,38 @@ class _LocalAssetServer:
             self._thread = None
 
 
-def _make_tray_icon(alert: bool) -> Image.Image:
-    """绘制 64x64 托盘图标：正常绿色 / 告警黄色（纯 Pillow，零外链）。"""
-    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    bg = (245, 176, 42, 255) if alert else (68, 185, 120, 255)
-    ring = (140, 88, 12, 255) if alert else (28, 108, 66, 255)
-    draw.ellipse((4, 4, 60, 60), fill=bg, outline=ring, width=4)
-    draw.ellipse((18, 22, 26, 30), fill=(35, 35, 35, 255))
-    draw.ellipse((38, 22, 46, 30), fill=(35, 35, 35, 255))
-    draw.arc((22, 30, 42, 46), start=15, end=165, fill=(35, 35, 35, 255), width=3)
+def _make_tray_icon(
+    alert: bool,
+    *,
+    base_image_path: Path | None = None,
+) -> Image.Image:
+    """生成 64x64 原版小狗托盘图标：正常态用 tray_base.png，告警态右下角叠带白边琥珀黄圆点（#F59E0B）。"""
+    tray_path = base_image_path or resources.resource_path(Path("assets") / "icons" / "tray_base.png")
+    img: Image.Image | None = None
+    if tray_path.is_file():
+        try:
+            with Image.open(tray_path) as src:
+                img = src.convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
+        except Exception:  # noqa: BLE001
+            img = None
+
+    if img is None:
+        # 极端缺资源兜底（绝不崩溃）
+        img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        bg = (245, 158, 11, 255) if alert else (68, 185, 120, 255)
+        ring = (140, 88, 12, 255) if alert else (28, 108, 66, 255)
+        draw.ellipse((4, 4, 60, 60), fill=bg, outline=ring, width=4)
+        draw.ellipse((18, 22, 26, 30), fill=(35, 35, 35, 255))
+        draw.ellipse((38, 22, 46, 30), fill=(35, 35, 35, 255))
+        draw.arc((22, 30, 42, 46), start=15, end=165, fill=(35, 35, 35, 255), width=3)
+        return img
+
+    if alert:
+        draw = ImageDraw.Draw(img)
+        # 右下角叠加带白边的琥珀黄圆点（#F59E0B）
+        draw.ellipse((36, 36, 62, 62), fill=(255, 255, 255, 255))
+        draw.ellipse((39, 39, 59, 59), fill=(245, 158, 11, 255))
     return img
 
 
@@ -431,6 +457,7 @@ class GuiRuntime:
         self._legacy_mode = False
         self._hotkey_listener = Win32HotkeyListener()
         self._interaction_loop: PetInteractionLoop | None = None
+        self._panel_icon_handle: WindowIconHandle | None = None
         self._tray = None
         self._pet_win = None
         self._panel_win = None
@@ -802,13 +829,33 @@ class GuiRuntime:
                 pass
         # 4. 停止 Next 本地回环服务
         self._asset_server.stop()
-        # 5. 销毁双窗（先伴随窗，再桌宠本体）
+        # 5. 销毁双窗（先伴随窗，再桌宠本体）并释放窗口 B 图标句柄
         for win in (self._panel_win, self._pet_win):
             if win is not None:
                 try:
                     win.destroy()
                 except Exception:  # noqa: BLE001
                     pass
+        icon_handle = self._panel_icon_handle
+        self._panel_icon_handle = None
+        if icon_handle is not None:
+            try:
+                icon_handle.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _apply_panel_window_icon(self) -> None:
+        """为窗口 B 绑定原版小狗标题栏/任务栏图标（兼顾开发态与冻结态，退出时 DestroyIcon 释放）。"""
+        if self._exiting or self._panel_win is None:
+            return
+        ico_path = resources.resource_path(Path("assets") / "icons" / "polite_puppy.ico")
+        hwnd = get_pywebview_hwnd(self._panel_win)
+        if not hwnd or not ico_path.is_file():
+            return
+        old = self._panel_icon_handle
+        self._panel_icon_handle = apply_window_icon(hwnd, ico_path)
+        if old is not None:
+            old.destroy()
 
     # ---------- 主启动 ----------
     def run(self) -> int:
@@ -817,6 +864,8 @@ class GuiRuntime:
             return 1
 
         import webview
+
+        set_app_user_model_id(APP_USER_MODEL_ID)
 
         server_fallback = False
         try:
@@ -984,6 +1033,7 @@ class GuiRuntime:
         self._pet_win.events.closed += self.shutdown
 
         def _after_start() -> None:
+            self._apply_panel_window_icon()
             self._start_tray()
             if self.shell.hotkey.hotkey:
                 self._hotkey_listener.start(self.shell.hotkey.hotkey, self.toggle_panel)
@@ -1000,6 +1050,7 @@ class GuiRuntime:
 
 def launch_gui(data_dir: Path | str | None = None) -> int:
     """GUI 主入口（带单实例互斥体 Global\\PolitePuppyNext.GUI，跨权限 ERROR_ACCESS_DENIED 同样拦截）。"""
+    set_app_user_model_id(APP_USER_MODEL_ID)
     mutex = SingleInstanceMutex()
     if not mutex.acquire():
         reason = "检测到高权限实例正在运行（ERROR_ACCESS_DENIED）" if mutex.access_denied else "礼貌小狗 GUI 已在运行中"

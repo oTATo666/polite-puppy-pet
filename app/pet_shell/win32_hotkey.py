@@ -11,6 +11,7 @@ import sys
 import threading
 from ctypes import wintypes
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from app.pet_shell import geometry as geo
@@ -36,6 +37,18 @@ SPI_GETWORKAREA = 0x0030
 SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
+
+APP_USER_MODEL_ID = "PolitePuppyNext.DesktopApp"
+
+SM_CXICON = 11
+SM_CYICON = 12
+SM_CXSMICON = 49
+SM_CYSMICON = 50
+IMAGE_ICON = 1
+LR_LOADFROMFILE = 0x0010
+WM_SETICON = 0x0080
+ICON_SMALL = 0
+ICON_BIG = 1
 
 _VK_MAP: dict[str, int] = {
     "Space": 0x20,
@@ -499,3 +512,130 @@ def set_window_client_size(hwnd: int, logical_w: int, logical_h: int) -> tuple[i
         return (target_w, target_h) if ok else None
     except Exception:  # noqa: BLE001
         return None
+
+
+def set_app_user_model_id(
+    app_id: str = APP_USER_MODEL_ID,
+    *,
+    shell32: Any = None,
+) -> bool:
+    """设置 Windows 显式 AppUserModelID，确保任务栏分组、固定与图标一致。"""
+    if shell32 is None and sys.platform != "win32":
+        return False
+    s32 = shell32 or ctypes.windll.shell32
+    try:
+        if shell32 is None:
+            s32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
+            s32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
+        hr = int(s32.SetCurrentProcessExplicitAppUserModelID(str(app_id)))
+        return hr == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+class WindowIconHandle:
+    """持有窗口小/大 HICON 句柄，退出时统一 DestroyIcon 释放。"""
+
+    def __init__(
+        self,
+        *,
+        small_hicon: int = 0,
+        big_hicon: int = 0,
+        small_size: tuple[int, int] = (0, 0),
+        big_size: tuple[int, int] = (0, 0),
+        user32: Any = None,
+    ) -> None:
+        self.small_hicon = int(small_hicon or 0)
+        self.big_hicon = int(big_hicon or 0)
+        self.small_size = small_size
+        self.big_size = big_size
+        self._user32 = user32
+
+    @property
+    def active(self) -> bool:
+        return bool(self.small_hicon or self.big_hicon)
+
+    def destroy(self) -> int:
+        """调用 DestroyIcon 释放所有非零图标句柄（幂等，返回释放个数）。"""
+        released = 0
+        u32 = self._user32 or (ctypes.windll.user32 if sys.platform == "win32" else None)
+        if u32 is not None and self._user32 is None:
+            try:
+                u32.DestroyIcon.argtypes = [wintypes.HICON]
+                u32.DestroyIcon.restype = wintypes.BOOL
+            except Exception:  # noqa: BLE001
+                pass
+        for attr in ("small_hicon", "big_hicon"):
+            h = int(getattr(self, attr, 0) or 0)
+            setattr(self, attr, 0)
+            if h and u32 is not None:
+                try:
+                    if u32.DestroyIcon(wintypes.HICON(h) if self._user32 is None else h):
+                        released += 1
+                except Exception:  # noqa: BLE001
+                    pass
+        return released
+
+
+def apply_window_icon(
+    hwnd: int,
+    ico_path: Path | str,
+    *,
+    user32: Any = None,
+) -> WindowIconHandle:
+    """按 GetSystemMetrics(SM_CXSMICON / SM_CXICON) 高 DPI 自适应尺寸绑定窗口标题栏与任务栏图标。"""
+    path = Path(ico_path)
+    if not hwnd or not path.is_file():
+        return WindowIconHandle(user32=user32)
+    if user32 is None and sys.platform != "win32":
+        return WindowIconHandle()
+
+    u32 = user32 or ctypes.windll.user32
+    is_real_win32 = user32 is None
+    if is_real_win32:
+        try:
+            u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+            u32.GetSystemMetrics.restype = ctypes.c_int
+            u32.LoadImageW.argtypes = [
+                wintypes.HINSTANCE,
+                wintypes.LPCWSTR,
+                wintypes.UINT,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.UINT,
+            ]
+            u32.LoadImageW.restype = wintypes.HANDLE
+            u32.SendMessageW.argtypes = [
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                wintypes.LPARAM,
+            ]
+            u32.SendMessageW.restype = wintypes.LPARAM
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        sm_w = max(1, int(u32.GetSystemMetrics(SM_CXSMICON) or 16))
+        sm_h = max(1, int(u32.GetSystemMetrics(SM_CYSMICON) or sm_w))
+        big_w = max(1, int(u32.GetSystemMetrics(SM_CXICON) or 32))
+        big_h = max(1, int(u32.GetSystemMetrics(SM_CYICON) or big_w))
+
+        ico_str = str(path.resolve())
+        h_small = int(u32.LoadImageW(None, ico_str, IMAGE_ICON, sm_w, sm_h, LR_LOADFROMFILE) or 0)
+        h_big = int(u32.LoadImageW(None, ico_str, IMAGE_ICON, big_w, big_h, LR_LOADFROMFILE) or 0)
+
+        hwnd_arg = wintypes.HWND(hwnd) if is_real_win32 else int(hwnd)
+        if h_small:
+            u32.SendMessageW(hwnd_arg, WM_SETICON, ICON_SMALL, h_small)
+        if h_big:
+            u32.SendMessageW(hwnd_arg, WM_SETICON, ICON_BIG, h_big)
+        return WindowIconHandle(
+            small_hicon=h_small,
+            big_hicon=h_big,
+            small_size=(sm_w, sm_h),
+            big_size=(big_w, big_h),
+            user32=user32,
+        )
+    except Exception:  # noqa: BLE001
+        return WindowIconHandle(user32=user32)
