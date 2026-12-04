@@ -5,13 +5,14 @@ import argparse
 import sys
 from pathlib import Path
 
-from app.core import config, db, logging_setup, paths, secrets
+from app.core import config, db, logging_setup, paths, resources, secrets
 
 __version__ = "4.2.0.dev0"
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="polite-puppy-next")
+    parser.add_argument("--data-dir", metavar="PATH", help="显式指定外置数据目录（最高优先级）")
     parser.add_argument("--version", action="store_true", help="打印版本号")
     parser.add_argument("--check-config", action="store_true", help="校验 config.json")
     parser.add_argument("--check-task", action="store_true", help="自检凭据可读性与自监控健康")
@@ -41,24 +42,48 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.check_config:
-        data_dir = paths.ensure_data_dir()
+        res = paths.resolve_data_dir_with_source(args.data_dir)
+        data_dir = paths.ensure_data_dir(res.path)
+        logger = logging_setup.setup_logging(data_dir)
         try:
             cfg = _load(data_dir)
         except config.ConfigError as exc:
+            logger.error("[check-config] FAIL: %s", exc)
             print(f"[check-config] FAIL: {exc}")
             return 1
-        print(f"[check-config] OK data_dir={data_dir}")
-        print(
+        # 只读校验皮肤定位（零 GUI 导入），验证外置/内置兜底皮肤与首帧有效性
+        from app.pet_shell.state import SkinSession
+
+        skin_cfg = cfg.get("skin", {})
+        bundled_dir = resources.bundled_skins_dir()
+        skin = SkinSession.load(data_dir / "skins", bundled_root=bundled_dir)
+        skin.restore(skin_cfg.get("active_pack"), skin_cfg.get("overrides"))
+        frame = skin.resolve()
+        frame_ok = bool(frame is not None and frame.is_file())
+        skin_source = skin.active_skin_source()
+
+        line1 = f"[check-config] OK data_dir={data_dir} source={res.label}"
+        line2 = (
             f"[check-config] schema_version={cfg['schema_version']} "
             f"nightly={cfg['nightly']['time']} mail_enabled={cfg['mail']['enabled']} "
             f"scan_roots={len(cfg['scan']['roots'])} skin={cfg['skin']['active_pack']}"
         )
+        line3 = (
+            f"[check-config] skin_source={skin_source} active_pack={skin.active_pack} "
+            f"active_form={skin.active_form} frame_ok={frame_ok} "
+            f"frame={frame if frame else ''} bundled_root={bundled_dir}"
+        )
+        logger.info("%s | %s | %s", line1, line2, line3)
+        print(line1)
+        print(line2)
+        print(line3)
         return 0
 
     if args.check_task:
         from app.assistant import health
 
-        data_dir = paths.ensure_data_dir()
+        res = paths.resolve_data_dir_with_source(args.data_dir)
+        data_dir = paths.ensure_data_dir(res.path)
         cfg = _load(data_dir)
         logging_setup.setup_logging(data_dir)
         conn = db.init_db(paths.db_path(data_dir))
@@ -75,7 +100,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.nightly:
         from app.assistant import nightly
 
-        data_dir = paths.ensure_data_dir()
+        res = paths.resolve_data_dir_with_source(args.data_dir)
+        data_dir = paths.ensure_data_dir(res.path)
         cfg = _load(data_dir)
         result = nightly.run_nightly(
             cfg, data_dir, report_date=args.report_date, dry_run=args.dry_run
@@ -99,7 +125,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.verify:
         from app.assistant import verifier
 
-        data_dir = paths.ensure_data_dir()
+        res = paths.resolve_data_dir_with_source(args.data_dir)
+        data_dir = paths.ensure_data_dir(res.path)
         cfg = _load(data_dir)
         logging_setup.setup_logging(data_dir)
         target = Path(args.verify)
@@ -137,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     # 无任何 CLI 参数时默认启动双窗 GUI（惰性加载，绝不影响无头 CLI 路径）
     from app.pet_shell.runtime import launch_gui
 
-    return launch_gui()
+    return launch_gui(data_dir=args.data_dir)
 
 
 if __name__ == "__main__":

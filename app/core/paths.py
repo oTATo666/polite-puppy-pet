@@ -1,4 +1,10 @@
-"""外置数据目录解析：环境变量 > 程序根目录同级 user_data/ > %LOCALAPPDATA%。
+"""外置数据目录显式 4 级解析（AG-6a）。
+
+严格锁定 4 级显式优先级，彻底禁止任何隐式向上探测父目录：
+1) CLI `--data-dir <path>`（最高优先级）；
+2) 环境变量 `POLITE_PUPPY_DATA_DIR`；
+3) 便携模式：EXE / 程序同级存在 `user_data/` 目录即用它；
+4) 否则 `%LOCALAPPDATA%\\PolitePuppyNext\\`。
 
 运行时数据绝不写入 PyInstaller `_internal/`。
 """
@@ -6,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 ENV_VAR = "POLITE_PUPPY_DATA_DIR"
@@ -27,7 +34,19 @@ class UnsafeDataDirError(RuntimeError):
     """数据目录落在 PyInstaller _internal/ 等禁止位置。"""
 
 
+@dataclass(frozen=True)
+class DataDirResolution:
+    path: Path
+    level: int
+    source: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.level} ({self.source})"
+
+
 def program_root() -> Path:
+    """仅用于便携模式检测 EXE / 程序同级 `user_data/`，严禁用于定位内置只读资源。"""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[2]
@@ -39,35 +58,55 @@ def _reject_internal(path: Path) -> Path:
     return path
 
 
-def resolve_data_dir() -> Path:
-    env = os.environ.get(ENV_VAR)
+def resolve_data_dir_with_source(
+    cli_data_dir: Path | str | None = None,
+) -> DataDirResolution:
+    """按 4 级显式规则解析数据目录并返回来源级（1/2/3/4）。"""
+    # 1) CLI --data-dir（最高优先级）
+    if cli_data_dir is not None and str(cli_data_dir).strip():
+        resolved = _reject_internal(Path(cli_data_dir).expanduser().resolve())
+        return DataDirResolution(path=resolved, level=1, source="cli")
+
+    # 2) 环境变量 POLITE_PUPPY_DATA_DIR
+    env = os.environ.get(ENV_VAR, "").strip()
     if env:
-        return _reject_internal(Path(env).expanduser().resolve())
+        resolved = _reject_internal(Path(env).expanduser().resolve())
+        return DataDirResolution(path=resolved, level=2, source="env")
 
-    sibling = program_root().parent / "user_data"
-    if sibling.is_dir():
-        return _reject_internal(sibling.resolve())
+    # 3) 便携模式：仅检测 EXE / 程序同级 user_data/（绝不向上探测父目录）
+    portable = program_root() / "user_data"
+    if portable.is_dir():
+        resolved = _reject_internal(portable.resolve())
+        return DataDirResolution(path=resolved, level=3, source="portable")
 
+    # 4) 默认回落 %LOCALAPPDATA%\PolitePuppyNext\
     local = os.environ.get("LOCALAPPDATA")
     base = Path(local) if local else Path.home() / "AppData" / "Local"
-    return _reject_internal((base / APP_DIR_NAME).resolve())
+    resolved = _reject_internal((base / APP_DIR_NAME).resolve())
+    return DataDirResolution(path=resolved, level=4, source="localappdata")
 
 
-def ensure_data_dir(data_dir: Path | None = None) -> Path:
-    root = _reject_internal(Path(data_dir) if data_dir else resolve_data_dir())
+def resolve_data_dir(cli_data_dir: Path | str | None = None) -> Path:
+    return resolve_data_dir_with_source(cli_data_dir=cli_data_dir).path
+
+
+def ensure_data_dir(data_dir: Path | str | None = None) -> Path:
+    root = _reject_internal(
+        Path(data_dir).expanduser().resolve() if data_dir else resolve_data_dir()
+    )
     root.mkdir(parents=True, exist_ok=True)
     for name in SUBDIRS:
         (root / name).mkdir(exist_ok=True)
     return root
 
 
-def data_path(*parts: str, data_dir: Path | None = None) -> Path:
+def data_path(*parts: str, data_dir: Path | str | None = None) -> Path:
     return ensure_data_dir(data_dir).joinpath(*parts)
 
 
-def db_path(data_dir: Path | None = None) -> Path:
+def db_path(data_dir: Path | str | None = None) -> Path:
     return data_path("puppy.db", data_dir=data_dir)
 
 
-def config_path(data_dir: Path | None = None) -> Path:
+def config_path(data_dir: Path | str | None = None) -> Path:
     return data_path("config.json", data_dir=data_dir)

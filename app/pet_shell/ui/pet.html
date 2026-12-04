@@ -21,6 +21,7 @@
     border-radius: 14px;
   }
   #pet-img {
+    display: none;
     max-width: 100%; max-height: 100%;
     object-fit: contain;
     cursor: grab;
@@ -29,11 +30,13 @@
   }
   #pet-img:active { cursor: grabbing; transform: scale(0.97); }
   #fallback-badge {
-    display: none;
-    padding: 12px 14px; border-radius: 14px;
-    background: rgba(255, 255, 255, 0.92); color: #222;
+    display: block;
+    padding: 10px 12px; border-radius: 14px;
+    background: rgba(255, 255, 255, 0.94); color: #1f2937;
+    border: 1px solid rgba(27, 95, 209, 0.25);
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
-    font-size: 13px; text-align: center;
+    font-size: 12px; line-height: 1.45; text-align: center;
+    cursor: grab;
   }
   #bubble {
     position: fixed; top: 4px; left: 50%; transform: translateX(-50%);
@@ -77,12 +80,12 @@
 <div id="stage" class="pywebview-drag-region">
   <div id="bubble"></div>
   <img id="pet-img" class="pywebview-drag-region" alt="礼貌小狗" />
-  <div id="fallback-badge">礼貌小狗（内置占位）</div>
+  <div id="fallback-badge" class="pywebview-drag-region">千逐加载中…点右键查看诊断</div>
 </div>
 
 <div id="ctx-menu">
   <div class="menu-item" data-act="open-chat"><span>打开工作台</span><span>💬</span></div>
-  <div class="menu-item" data-act="open-panel"><span>今日与日报</span><span>↗</span></div>
+  <div class="menu-item" data-act="open-panel"><span>今日与日报 / 诊断</span><span>↗</span></div>
   <div class="menu-item" data-act="dry-preview"><span>日报干跑预览</span><span>📝</span></div>
   <div class="menu-sep"></div>
   <div class="form-row">
@@ -98,6 +101,10 @@
 
 <script>
 (() => {
+  const BOOT_START_MS = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+  const BACKOFF_SCHEDULE_MS = [150, 300, 600, 1200, 1800, 2000]; // 总计 6050ms >= 5s
+  const FALLBACK_TEXT = "千逐加载中…点右键查看诊断";
+
   const img = document.getElementById("pet-img");
   const fallback = document.getElementById("fallback-badge");
   const bubble = document.getElementById("bubble");
@@ -107,22 +114,41 @@
 
   let currentState = null;
   let bubbleTimer = null;
+  let bootSynced = false;
+  let firstLoadedReported = false;
+  let onerrorCount = 0;
+  const dataUriCache = new Map();
+
   const QUIPS = [
     "汪！把 .zip 交付包拖到我身上就能直接验包哦～",
-    "右键我可以切形态、换新旧立绘或看今日日报。",
+    "右键我可以切形态、换新旧立绘或看今日日报与诊断。",
     "双击我可以打开伴随工作窗！",
     "今天也在认真守着你的 23:30 日报和账本～"
   ];
   let quipIdx = 0;
 
+  function showFallback(msg) {
+    img.style.display = "none";
+    fallback.textContent = msg || FALLBACK_TEXT;
+    fallback.style.display = "block";
+  }
+
   function showBubble(text, ms = 2600) {
     if (!text) return;
-    bubble.textContent = text;
+    bubble.textContent = String(text);
     bubble.classList.add("show");
     if (bubbleTimer) clearTimeout(bubbleTimer);
     bubbleTimer = setTimeout(() => bubble.classList.remove("show"), ms);
   }
   window.__ppnBubble = showBubble;
+
+  function reportDiag(ev, detail, initMs) {
+    try {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.report_pet_diagnostic) {
+        window.pywebview.api.report_pet_diagnostic(String(ev), String(detail || ""), initMs == null ? null : Math.round(initMs));
+      }
+    } catch (_e) {}
+  }
 
   async function applyState(state) {
     if (!state) return;
@@ -130,24 +156,48 @@
     const targetPack = state.active_pack === "classic_v29" ? "chibi_desk_v4" : "classic_v29";
     togglePackText.textContent = targetPack === "classic_v29" ? "切回旧立绘 (classic_v29)" : "切回新动图 (chibi_desk_v4)";
     if (state.frame_src) {
+      const nextSrc = state.frame_src.startsWith("http")
+        ? (state.frame_src + "?v=" + Date.now())
+        : state.frame_src;
       img.style.display = "block";
-      fallback.style.display = "none";
-      img.src = state.frame_src + (state.frame_src.startsWith("http") ? ("?v=" + Date.now()) : "");
+      img.src = nextSrc;
     } else {
-      img.style.display = "none";
-      fallback.style.display = "block";
+      showFallback(FALLBACK_TEXT);
     }
   }
   window.__ppnOnState = applyState;
 
-  img.addEventListener("error", async () => {
-    // 若本地静态路由加载异常，自动回退为 data: URI（绝不走裸 file://）
-    if (window.pywebview && window.pywebview.api && !img.src.startsWith("data:")) {
-      const uri = await window.pywebview.api.get_frame_data_uri();
-      if (uri) { img.src = uri; return; }
+  img.addEventListener("load", () => {
+    img.style.display = "block";
+    fallback.style.display = "none";
+    if (!firstLoadedReported) {
+      firstLoadedReported = true;
+      const nowMs = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+      reportDiag("loaded", (currentState && currentState.skin_source) || "unknown", Math.max(1, nowMs - BOOT_START_MS));
     }
-    img.style.display = "none";
-    fallback.style.display = "block";
+  });
+
+  img.addEventListener("error", async () => {
+    onerrorCount += 1;
+    const failedSrc = (currentState && currentState.frame_src) || img.src || "";
+    reportDiag("onerror", failedSrc.slice(0, 120), null);
+    // 若本地静态路由加载异常，回退为单次读取缓存的 data: URI（绝不走裸 file://）
+    if (window.pywebview && window.pywebview.api && !String(img.src || "").startsWith("data:")) {
+      const cacheKey = ((currentState && currentState.active_pack) || "") + ":" + ((currentState && currentState.active_form) || "") + ":" + failedSrc;
+      try {
+        let uri = dataUriCache.get(cacheKey);
+        if (!uri) {
+          uri = await window.pywebview.api.get_frame_data_uri();
+          if (uri) dataUriCache.set(cacheKey, uri);
+        }
+        if (uri) {
+          img.style.display = "block";
+          img.src = uri;
+          return;
+        }
+      } catch (_e) {}
+    }
+    showFallback(FALLBACK_TEXT);
   });
 
   function hideMenu() { menu.style.display = "none"; }
@@ -164,7 +214,12 @@
 
   img.addEventListener("dblclick", () => {
     hideMenu();
-    window.pywebview && window.pywebview.api.open_panel("chat");
+    window.pywebview && window.pywebview.api && window.pywebview.api.open_panel("chat");
+  });
+
+  fallback.addEventListener("dblclick", () => {
+    hideMenu();
+    window.pywebview && window.pywebview.api && window.pywebview.api.open_panel("today");
   });
 
   document.addEventListener("contextmenu", (e) => {
@@ -191,7 +246,7 @@
 
   menu.addEventListener("click", async (e) => {
     const item = e.target.closest(".menu-item, .form-btn");
-    if (!item || !window.pywebview) return;
+    if (!item || !window.pywebview || !window.pywebview.api) return;
     hideMenu();
     const form = item.getAttribute("data-form");
     const act = item.getAttribute("data-act");
@@ -230,13 +285,43 @@
   stage.addEventListener("dragleave", () => stage.classList.remove("drag-over"));
   stage.addEventListener("drop", (e) => { e.preventDefault(); stage.classList.remove("drag-over"); });
 
-  async function boot() {
-    if (!window.pywebview || !window.pywebview.api) return;
-    const state = await window.pywebview.api.get_state();
-    await applyState(state);
+  // 1) 推式首帧：若 Python 已内联注入初始状态，立即首帧渲染，绝不等待短轮询
+  if (window.__PPN_INITIAL_STATE__) {
+    applyState(window.__PPN_INITIAL_STATE__);
+  } else {
+    showFallback(FALLBACK_TEXT);
   }
-  window.addEventListener("pywebviewready", boot);
-  if (window.pywebview && window.pywebview.api) boot();
+
+  // 2) 指数退避兜底同步（总时长 6050ms >= 5s），防 pywebviewready 竞态或冷启动延迟
+  async function trySyncLiveState() {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_state) {
+      return false;
+    }
+    try {
+      const state = await window.pywebview.api.get_state();
+      if (state) {
+        bootSynced = true;
+        await applyState(state);
+        return true;
+      }
+    } catch (_e) {}
+    return false;
+  }
+
+  function startBackoffSync(attempt) {
+    if (bootSynced) return;
+    trySyncLiveState().then((ok) => {
+      if (ok || bootSynced) return;
+      if (attempt < BACKOFF_SCHEDULE_MS.length) {
+        setTimeout(() => startBackoffSync(attempt + 1), BACKOFF_SCHEDULE_MS[attempt]);
+      } else if (!firstLoadedReported) {
+        showFallback(FALLBACK_TEXT);
+      }
+    });
+  }
+
+  window.addEventListener("pywebviewready", () => { trySyncLiveState(); });
+  startBackoffSync(0);
 })();
 </script>
 </body>

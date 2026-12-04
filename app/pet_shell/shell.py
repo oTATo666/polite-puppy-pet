@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from app.core import resources
 from app.pet_shell import geometry as geo
 from app.pet_shell import hotkeys
 from app.pet_shell.state import SkinSession
@@ -56,9 +57,17 @@ class PetShell:
         gui: GuiProbe | None = None,
         active_pack: str | None = None,
         overrides: dict[str, str] | None = None,
+        bundled_skins_root: Path | str | None = None,
     ) -> None:
         self.skins_root = Path(skins_root)
-        self.skin = SkinSession.load(self.skins_root)
+        self.bundled_skins_root = (
+            Path(bundled_skins_root)
+            if bundled_skins_root is not None
+            else resources.bundled_skins_dir()
+        )
+        self.skin = SkinSession.load(
+            self.skins_root, bundled_root=self.bundled_skins_root
+        )
         if active_pack is not None or overrides is not None:
             self.skin.restore(active_pack, overrides)
         self.gui = gui or probe_gui()

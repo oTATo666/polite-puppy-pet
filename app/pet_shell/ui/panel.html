@@ -188,6 +188,13 @@
         <h3 id="report-title">最新日报</h3>
         <pre class="md" id="report-content">加载中…</pre>
       </div>
+      <div class="card">
+        <h3>启动与皮肤诊断（AG-6a）</h3>
+        <div class="muted" id="diag-source">正在读取数据目录与皮肤来源…</div>
+        <div class="muted" id="diag-path" style="margin-top:4px; word-break:break-all;"></div>
+        <div class="muted" id="diag-frame" style="margin-top:4px; word-break:break-all;"></div>
+        <div class="muted" id="diag-metrics" style="margin-top:4px;"></div>
+      </div>
     </section>
 
     <!-- 2. 验收台（A） -->
@@ -577,6 +584,18 @@
     document.getElementById("report-title").textContent =
       rep.found ? `${kindLabel} · ${rep.name}${rep.read_marked ? "（已标 read_in_pet=1）" : ""}` : "暂无日报";
     document.getElementById("report-content").textContent = rep.content || "";
+    try {
+      if (api().get_diagnostics) {
+        const d = await api().get_diagnostics();
+        const skinLabel = d.skin_source === "external" ? "外置 (user_data/skins)" : (d.skin_source === "bundled" ? "内置兜底 (bundled_skins)" : "未命中");
+        document.getElementById("diag-source").textContent =
+          `数据目录来源：${d.data_dir_source || "未知"} ｜ 皮肤来源：${skinLabel}（${d.active_pack || "无"} / ${d.active_form || "无"}）`;
+        document.getElementById("diag-path").textContent = `数据目录绝对路径：${d.data_dir_path || ""}`;
+        document.getElementById("diag-frame").textContent = `首帧 URL：${d.first_frame_url || "无"}`;
+        document.getElementById("diag-metrics").textContent =
+          `onerror 次数：${d.onerror_count || 0} ｜ 初始化耗时：${d.init_elapsed_ms || 0} ms ｜ 本地静态服务：${d.asset_server_ok ? "正常" : "降级内联"}`;
+      }
+    } catch (_e) {}
   }
 
   document.getElementById("btn-refresh-report").addEventListener("click", loadToday);

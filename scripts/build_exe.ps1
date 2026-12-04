@@ -27,6 +27,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $repo = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $repo 'dist\release' }
 if (-not $PythonExe) { $PythonExe = Join-Path $repo '.venv\Scripts\python.exe' }
@@ -67,6 +68,7 @@ $pyiArgs = @(
     '--collect-submodules', 'pptx',
     '--add-data', ((Join-Path $repo 'app\pet_shell\ui') + ';app\pet_shell\ui'),
     '--add-data', ((Join-Path $repo 'app\pet_shell\defaults') + ';app\pet_shell\defaults'),
+    '--add-data', ((Join-Path $repo 'app\pet_shell\bundled_skins') + ';app\pet_shell\bundled_skins'),
     '--add-data', ((Join-Path $repo 'app\core\migrations') + ';app\core\migrations'),
     '--add-data', ((Join-Path $repo 'app\assistant\verify_profiles') + ';app\assistant\verify_profiles'),
     '--add-data', ((Join-Path $repo 'legacy_v29') + ';legacy_v29'),

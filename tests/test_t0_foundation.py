@@ -34,17 +34,13 @@ def test_env_var_overrides_data_dir(isolated_data_dir):
 
 
 def test_env_var_beats_existing_sibling(monkeypatch, tmp_path):
-    sibling = paths.program_root().parent / "user_data"
-    created = not sibling.exists()
-    if created:
-        sibling.mkdir()
-    try:
-        assert paths.resolve_data_dir() == Path(os.environ[paths.ENV_VAR]).resolve()
-        monkeypatch.delenv(paths.ENV_VAR)
-        assert paths.resolve_data_dir() == sibling.resolve()
-    finally:
-        if created:
-            sibling.rmdir()
+    fake_prog = tmp_path / "app_root"
+    portable = fake_prog / "user_data"
+    portable.mkdir(parents=True)
+    monkeypatch.setattr(paths, "program_root", lambda: fake_prog)
+    assert paths.resolve_data_dir() == Path(os.environ[paths.ENV_VAR]).resolve()
+    monkeypatch.delenv(paths.ENV_VAR)
+    assert paths.resolve_data_dir() == portable.resolve()
 
 
 def test_internal_dir_rejected(monkeypatch, tmp_path):

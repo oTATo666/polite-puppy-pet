@@ -18,10 +18,10 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from app.core import paths
+from app.core import paths, resources
 
 _LOG = logging.getLogger("ppn.legacy_host")
-LEGACY_DIR = paths.program_root() / "legacy_v29"
+LEGACY_DIR = resources.resource_path("legacy_v29")
 
 # index.html 实际调用的 10 个核心 pywebview.api 方法（用于单元测试守卫）
 REQUIRED_LEGACY_API_METHODS: tuple[str, ...] = (
@@ -44,12 +44,13 @@ def load_legacy_module(data_dir: Path | None = None) -> Any:
     if mod_name in sys.modules:
         return sys.modules[mod_name]
 
-    main_file = LEGACY_DIR / "main.py"
+    legacy_dir = resources.resource_path("legacy_v29")
+    main_file = legacy_dir / "main.py"
     if not main_file.is_file():
         raise FileNotFoundError(f"未找到 v2.9 母体入口：{main_file}")
 
-    repo_root = str(paths.program_root())
-    legacy_str = str(LEGACY_DIR)
+    repo_root = str(resources.resource_root())
+    legacy_str = str(legacy_dir)
     # 保证 repo 根优先（锁定 repo/puppy_agent/core/safety.py），legacy_v29 次之供其同级模块导入
     if legacy_str not in sys.path:
         sys.path.append(legacy_str)

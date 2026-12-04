@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "pack_id": "chibi_desk_v4",
+  "display_name": "千逐·内置兜底版（静态透明）",
+  "anchor_convention": "top_origin",
+  "render_mode": "native_pixels",
+  "forms": {
+    "academy": {
+      "idle": "academy_static.webp",
+      "working": "academy_static.webp",
+      "scale": 1.0,
+      "anchor_y": 0.99,
+      "canvas": [
+        256,
+        208
+      ]
+    },
+    "miko": {
+      "idle": "miko_static.webp",
+      "working": "miko_static.webp",
+      "scale": 1.0,
+      "anchor_y": 0.99,
+      "canvas": [
+        256,
+        232
+      ]
+    },
+    "slugger": {
+      "idle": "slugger_static.webp",
+      "working": "slugger_static.webp",
+      "scale": 1.0,
+      "anchor_y": 0.99,
+      "canvas": [
+        256,
+        225
+      ]
+    }
+  }
+}

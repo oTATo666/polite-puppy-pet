@@ -16,6 +16,7 @@ import json
 import mimetypes
 import secrets as py_secrets
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,7 +25,7 @@ from urllib.parse import unquote
 
 from PIL import Image, ImageDraw
 
-from app.core import config, logging_setup, paths
+from app.core import config, logging_setup, paths, resources
 from app.pet_shell import geometry as geo
 from app.pet_shell import hotkeys
 from app.pet_shell.bridge import DEFAULT_PET_SIZE_PRESET, PET_SIZE_PRESETS, PetBridge
@@ -37,7 +38,7 @@ from app.pet_shell.win32_hotkey import (
     probe_win32_hotkey,
 )
 
-UI_DIR = Path(__file__).resolve().parent / "ui"
+UI_DIR = resources.resource_path(Path("app") / "pet_shell" / "ui")
 PET_MIN_SIZE = (120, 120)
 DEFAULT_PET_SIZE = (PET_SIZE_PRESETS[DEFAULT_PET_SIZE_PRESET], PET_SIZE_PRESETS[DEFAULT_PET_SIZE_PRESET])
 DEFAULT_PANEL_SIZE = (1020, 720)
@@ -88,22 +89,70 @@ ALLOWED_BRIDGE_METHODS: frozenset[str] = frozenset({
     "hub_refresh",
     "hub_set_status_api_enabled",
     "hub_open_link",
+    "get_diagnostics",
+    "report_pet_diagnostic",
 })
 
 
+def _is_loopback_host_header(host_header: str | None) -> bool:
+    """校验 HTTP Host 头严格属于本机回环地址（防御 DNS rebinding）。"""
+    if not host_header:
+        return True  # HTTP/1.0 无 Host 头时仅靠绑定 127.0.0.1 约束
+    raw = host_header.strip().lower()
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end < 0:
+            return False
+        host = raw[1:end]
+        return host == "::1"
+    host = raw.split(":", 1)[0]
+    return host in ("127.0.0.1", "localhost")
+
+
+def inject_initial_state_html(html_text: str, state: dict[str, Any] | None) -> str:
+    """将首帧初始状态 JSON 安全内联注入 pet.html（启动即渲染，不依赖短轮询）。"""
+    if not state:
+        return html_text
+    # 仅保留首帧渲染所需轻量字段并防 </script> 闭合注入
+    payload = {
+        "active_pack": state.get("active_pack"),
+        "active_form": state.get("active_form"),
+        "skin_source": state.get("skin_source"),
+        "frame_src": state.get("frame_src"),
+        "frame_name": state.get("frame_name"),
+        "scale": state.get("scale", 1.0),
+        "pet_size_preset": state.get("pet_size_preset", DEFAULT_PET_SIZE_PRESET),
+        "data_dir_source": state.get("data_dir_source", ""),
+    }
+    safe_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    snippet = f"<script>window.__PPN_INITIAL_STATE__ = {safe_json};</script>\n"
+    marker = "</head>"
+    if marker in html_text:
+        return html_text.replace(marker, snippet + marker, 1)
+    return snippet + html_text
+
+
 class _LocalAssetServer:
-    """只读本地回环静态服务 + 同源 Next JSON API（带一次性 token 路由隔离，兼容中文路径）。"""
+    """只读本地回环静态服务 + 同源 Next JSON API（带一次性 token 路由与 Host 回环校验）。"""
 
     def __init__(
         self,
         ui_dir: Path,
         skins_dir: Path,
         *,
+        bundled_skins_dir: Path | None = None,
         bridge_provider: Callable[[], PetBridge | None] | None = None,
+        bind_port: int = 0,
     ) -> None:
         self.ui_dir = ui_dir.resolve()
         self.skins_dir = skins_dir.resolve()
+        self.bundled_skins_dir = (
+            bundled_skins_dir.resolve()
+            if bundled_skins_dir is not None
+            else resources.bundled_skins_dir().resolve()
+        )
         self.bridge_provider = bridge_provider
+        self.bind_port = int(bind_port)
         self.token = py_secrets.token_urlsafe(16)
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -117,6 +166,7 @@ class _LocalAssetServer:
     def start(self) -> str:
         ui_root = self.ui_dir
         skins_root = self.skins_dir
+        bundled_root = self.bundled_skins_dir
         token = self.token
         bridge_provider = self.bridge_provider
 
@@ -133,7 +183,27 @@ class _LocalAssetServer:
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def _check_loopback_host(self) -> bool:
+                if not _is_loopback_host_header(self.headers.get("Host")):
+                    self.send_error(HTTPStatus.FORBIDDEN, "non-loopback host")
+                    return False
+                return True
+
+            def _reject_method(self) -> None:
+                if not self._check_loopback_host():
+                    return
+                raw = json.dumps({"__error__": "method_not_allowed"}).encode("utf-8")
+                self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
+                self.send_header("Allow", "GET, POST")
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+
             def do_GET(self) -> None:  # noqa: N802
+                if not self._check_loopback_host():
+                    return
                 raw_path = self.path.split("?", 1)[0]
                 prefix = f"/{token}/"
                 if not raw_path.startswith(prefix):
@@ -144,6 +214,8 @@ class _LocalAssetServer:
                     root, sub = ui_root, rel_str[3:]
                 elif rel_str.startswith("skins/"):
                     root, sub = skins_root, rel_str[6:]
+                elif rel_str.startswith("bundled_skins/"):
+                    root, sub = bundled_root, rel_str[14:]
                 else:
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
@@ -159,7 +231,18 @@ class _LocalAssetServer:
                 mime, _ = mimetypes.guess_type(target.name)
                 if target.suffix.lower() == ".webp":
                     mime = "image/webp"
-                data = target.read_bytes()
+                if rel_str == "ui/pet.html":
+                    html_text = target.read_text(encoding="utf-8")
+                    bridge = bridge_provider() if bridge_provider else None
+                    if bridge is not None:
+                        try:
+                            html_text = inject_initial_state_html(html_text, bridge.get_state())
+                        except Exception:  # noqa: BLE001
+                            pass
+                    data = html_text.encode("utf-8")
+                    mime = "text/html; charset=utf-8"
+                else:
+                    data = target.read_bytes()
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", mime or "application/octet-stream")
                 self.send_header("Content-Length", str(len(data)))
@@ -168,6 +251,8 @@ class _LocalAssetServer:
                 self.wfile.write(data)
 
             def do_POST(self) -> None:  # noqa: N802
+                if not self._check_loopback_host():
+                    return
                 raw_path = self.path.split("?", 1)[0]
                 prefix = f"/{token}/api/"
                 if not raw_path.startswith(prefix):
@@ -200,9 +285,29 @@ class _LocalAssetServer:
                 except Exception as exc:  # noqa: BLE001
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"__error__": f"{type(exc).__name__}: {exc}"})
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            def do_PUT(self) -> None:  # noqa: N802
+                self._reject_method()
+
+            def do_DELETE(self) -> None:  # noqa: N802
+                self._reject_method()
+
+            def do_PATCH(self) -> None:  # noqa: N802
+                self._reject_method()
+
+            def do_OPTIONS(self) -> None:  # noqa: N802
+                self._reject_method()
+
+            def do_HEAD(self) -> None:  # noqa: N802
+                self._reject_method()
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", self.bind_port), Handler)
         self._server.daemon_threads = True
-        self._thread = threading.Thread(target=self._server.serve_forever, name="ppn-asset-http", daemon=True)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            name="ppn-asset-http",
+            daemon=True,
+        )
         self._thread.start()
         return self.base_url
 
@@ -248,7 +353,9 @@ class GuiRuntime:
     """统筹双窗（A 透明桌宠 + B v2.9 完整母体与 Next 副驾抽屉）、托盘、热键与优雅退出。"""
 
     def __init__(self, data_dir: Path | str | None = None) -> None:
-        self.data_dir = paths.ensure_data_dir(Path(data_dir) if data_dir else None)
+        self._boot_t0 = time.perf_counter()
+        self.data_dir_resolution = paths.resolve_data_dir_with_source(cli_data_dir=data_dir)
+        self.data_dir = paths.ensure_data_dir(self.data_dir_resolution.path)
         self.logger = logging_setup.setup_logging(self.data_dir)
         self.cfg_path = paths.config_path(self.data_dir)
         self.cfg = config.load_config(self.cfg_path)
@@ -277,6 +384,7 @@ class GuiRuntime:
         self.panel_rect = _restore_rect(self.cfg, "panel", panel_default, self.monitors)
 
         skin_cfg = self.cfg.get("skin", {})
+        self.bundled_skins_dir = resources.bundled_skins_dir()
         self.shell = PetShell(
             self.data_dir / "skins",
             monitors=self.monitors,
@@ -286,11 +394,15 @@ class GuiRuntime:
             gui=probe_gui(),
             active_pack=skin_cfg.get("active_pack"),
             overrides=skin_cfg.get("overrides"),
+            bundled_skins_root=self.bundled_skins_dir,
         )
 
         self.bridge: PetBridge | None = None
         self._asset_server = _LocalAssetServer(
-            UI_DIR, self.data_dir / "skins", bridge_provider=lambda: self.bridge
+            UI_DIR,
+            self.data_dir / "skins",
+            bundled_skins_dir=self.bundled_skins_dir,
+            bridge_provider=lambda: self.bridge,
         )
         self._legacy_host: Any = None
         self._legacy_mode = False
@@ -605,11 +717,19 @@ class GuiRuntime:
 
         import webview
 
-        self._asset_base_url = self._asset_server.start()
+        server_fallback = False
+        try:
+            self._asset_base_url = self._asset_server.start()
+        except OSError as exc:
+            server_fallback = True
+            self._asset_base_url = ""
+            self.logger.warning("本地资源服务启动失败（%s），自动降级为内联 HTML + base64 缓存渲染", exc)
+
+        init_ms = max(1, int((time.perf_counter() - self._boot_t0) * 1000))
         self.bridge = PetBridge(
             self.data_dir,
             shell=self.shell,
-            asset_base_url=self._asset_base_url,
+            asset_base_url=self._asset_base_url or None,
             on_open_panel=self.open_panel,
             on_hide_panel=self.hide_panel,
             on_toggle_pet=self.toggle_pet,
@@ -619,10 +739,26 @@ class GuiRuntime:
             on_pick_zip=self._pick_zip_dialog,
             on_pet_resize=self.resize_pet,
             on_pet_bubble=self.pet_bubble,
+            data_dir_resolution=self.data_dir_resolution,
+            init_elapsed_ms=init_ms,
+            asset_server_fallback=server_fallback,
+        )
+        diag = self.bridge.get_diagnostics()
+        self.logger.info(
+            "[startup] data_dir_source=%s path=%s skin_source=%s pack=%s form=%s first_frame_url=%s onerror=%d init_ms=%d",
+            diag["data_dir_source"],
+            diag["data_dir_path"],
+            diag["skin_source"],
+            diag["active_pack"],
+            diag["active_form"],
+            diag["first_frame_url"],
+            diag["onerror_count"],
+            diag["init_elapsed_ms"],
         )
 
         # 优先托管 v2.9 完整母体作为窗口 B；若母体不可用则安全降级至 Next 原生 panel.html
-        panel_url = f"{self._asset_base_url}/ui/panel.html"
+        panel_url: str | None = f"{self._asset_base_url}/ui/panel.html" if self._asset_base_url else None
+        panel_html: str | None = None if panel_url else (UI_DIR / "panel.html").read_text(encoding="utf-8")
         panel_api: Any = self.bridge
         try:
             from app.pet_shell.legacy_host import LegacyV29Host
@@ -632,6 +768,7 @@ class GuiRuntime:
             self._legacy_host = host
             self._legacy_mode = True
             panel_url = f"{legacy_url}/"
+            panel_html = None
             panel_api = host.create_window_api(
                 on_hide_window=self._ignore_legacy_hide_window,
                 on_resize_window=self.resize_panel,
@@ -644,10 +781,16 @@ class GuiRuntime:
             self.logger.warning("v2.9 完整母体加载失败，降级至 Next panel.html：%s", exc)
             self._legacy_mode = False
 
-        # 窗口 A：透明无边框置顶桌宠本体（min_size 放宽至 120×120，确保 180 档不被 200 下限钳制）
+        # 窗口 A：透明无边框置顶桌宠本体（优先回环 URL + 内联首帧状态；端口失败时降级内联 HTML）
+        pet_kwargs: dict[str, Any] = {}
+        if self._asset_base_url:
+            pet_kwargs["url"] = f"{self._asset_base_url}/ui/pet.html"
+        else:
+            raw_pet_html = (UI_DIR / "pet.html").read_text(encoding="utf-8")
+            pet_kwargs["html"] = inject_initial_state_html(raw_pet_html, self.bridge.get_state())
+
         self._pet_win = webview.create_window(
             "礼貌小狗",
-            url=f"{self._asset_base_url}/ui/pet.html",
             js_api=self.bridge,
             width=self.pet_rect.w,
             height=self.pet_rect.h,
@@ -660,12 +803,13 @@ class GuiRuntime:
             resizable=False,
             easy_drag=True,
             shadow=False,
+            **pet_kwargs,
         )
 
         # 窗口 B：原生伴随工作窗（frameless=False, resizable=True，完整 v2.9 功能 + Next 副驾抽屉）
+        panel_kwargs: dict[str, Any] = {"url": panel_url} if panel_url else {"html": panel_html}
         self._panel_win = webview.create_window(
             "礼貌小狗 · 完整工作台（Next）",
-            url=panel_url,
             js_api=panel_api,
             width=self.panel_rect.w,
             height=self.panel_rect.h,
@@ -676,6 +820,7 @@ class GuiRuntime:
             resizable=True,
             on_top=False,
             hidden=True,
+            **panel_kwargs,
         )
         if self._legacy_host is not None:
             self._legacy_host.attach_panel_window(self._panel_win)

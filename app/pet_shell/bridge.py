@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import re
+import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +26,7 @@ from app.archaeology import store as arch_store
 from app.assistant import health, nightly, notify as sys_notify, verifier
 from app.audio.mci_player import MciSongPlayer
 from app.commitments import store as commit_store
-from app.core import config, db, paths
+from app.core import config, db, paths, resources
 from app.core.db import write_tx
 from app.pet_shell import geometry as geo
 from app.pet_shell.chat_engine import ChatEngine
@@ -92,12 +94,27 @@ class PetBridge:
         voice_player: VoicePlayer | None = None,
         audio_player: MciSongPlayer | None = None,
         promise_poller: PromisePoller | None = None,
+        data_dir_resolution: paths.DataDirResolution | None = None,
+        init_elapsed_ms: int = 0,
+        asset_server_fallback: bool = False,
     ) -> None:
-        self.data_dir = paths.ensure_data_dir(Path(data_dir) if data_dir else None)
+        t0 = time.perf_counter()
+        if data_dir_resolution is not None:
+            self._data_dir_resolution = data_dir_resolution
+        else:
+            self._data_dir_resolution = paths.resolve_data_dir_with_source(
+                cli_data_dir=data_dir
+            )
+        self.data_dir = paths.ensure_data_dir(self._data_dir_resolution.path)
         self.cfg_path = paths.config_path(self.data_dir)
         self.db_file = paths.db_path(self.data_dir)
         self.cfg = self._load_cfg()
         self.asset_base_url = asset_base_url.rstrip("/") if asset_base_url else None
+        self._logger = logging.getLogger("ppn.bridge")
+        self._data_uri_cache: dict[tuple[str, int, int], str] = {}
+        self._diag_onerror_count: int = 0
+        self._diag_last_error: str = ""
+        self._diag_server_fallback: bool = bool(asset_server_fallback)
 
         skin_cfg = self.cfg.get("skin", {})
         if shell is not None:
@@ -109,6 +126,7 @@ class PetBridge:
                 active_pack=skin_cfg.get("active_pack"),
                 overrides=skin_cfg.get("overrides"),
                 gui=GuiProbe(webview=False, tray=False),
+                bundled_skins_root=resources.bundled_skins_dir(),
             )
 
         self.activity: str = "idle"
@@ -136,6 +154,11 @@ class PetBridge:
         # AG-5：platform_hub.expose_status_api 默认 False，构造时不绑端口不启线程
         self._status_server: PuppyStatusServer | None = None
         self._last_hub_probe: dict[str, Any] | None = None
+        self._diag_init_ms: int = (
+            int(init_elapsed_ms)
+            if init_elapsed_ms > 0
+            else max(1, int((time.perf_counter() - t0) * 1000))
+        )
 
     # ---------- 内部辅助 ----------
     def _load_cfg(self) -> dict[str, Any]:
@@ -156,15 +179,24 @@ class PetBridge:
     def _frame_url_or_data_uri(self, path: Path | None) -> str:
         if path is None or not path.is_file():
             return ""
-        # 优先走本地回环静态路由（避免大图重复 base64）；无静态路由时降级为 data: URI
+        # 优先走本地回环静态路由（外置 skins/ 与内置 bundled_skins/）；无静态路由时降级为缓存 data: URI
         if self.asset_base_url:
+            resolved = path.resolve()
             try:
-                rel = path.resolve().relative_to((self.data_dir / "skins").resolve())
+                rel = resolved.relative_to((self.data_dir / "skins").resolve())
                 encoded = "/".join(quote(part) for part in rel.parts)
                 return f"{self.asset_base_url}/skins/{encoded}"
             except ValueError:
                 pass
-        return self.encode_data_uri(path)
+            bundled_root = getattr(self.shell, "bundled_skins_root", None)
+            if bundled_root is not None:
+                try:
+                    rel = resolved.relative_to(Path(bundled_root).resolve())
+                    encoded = "/".join(quote(part) for part in rel.parts)
+                    return f"{self.asset_base_url}/bundled_skins/{encoded}"
+                except ValueError:
+                    pass
+        return self.encode_data_uri_cached(path)
 
     @staticmethod
     def encode_data_uri(path: Path) -> str:
@@ -172,6 +204,21 @@ class PetBridge:
         raw = path.read_bytes()
         b64 = base64.b64encode(raw).decode("ascii")
         return f"data:{mime};base64,{b64}"
+
+    def encode_data_uri_cached(self, path: Path) -> str:
+        """base64 回退读取一次即缓存（按路径+mtime+size 校验防过期）。"""
+        resolved = path.resolve()
+        try:
+            st = resolved.stat()
+            cache_key = (str(resolved), int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return ""
+        cached = self._data_uri_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        uri = self.encode_data_uri(resolved)
+        self._data_uri_cache[cache_key] = uri
+        return uri
 
     def _notify_skin_changed(self) -> None:
         if self._on_skin_changed:
@@ -192,13 +239,16 @@ class PetBridge:
         preset = str(self.cfg.get("pet_window", {}).get("size_preset") or DEFAULT_PET_SIZE_PRESET)
         if preset not in PET_SIZE_PRESETS:
             preset = DEFAULT_PET_SIZE_PRESET
+        frame_src = self._frame_url_or_data_uri(frame_path)
+        skin_source = self.shell.skin.frame_source(frame_path)
         return {
             "active_pack": self.shell.skin.active_pack,
             "active_form": form,
             "activity": self.activity,
             "effective_pack": pack_id,
+            "skin_source": skin_source,
             "overrides": dict(self.shell.skin.overrides),
-            "frame_src": self._frame_url_or_data_uri(frame_path),
+            "frame_src": frame_src,
             "frame_name": frame_path.name if frame_path else "",
             "canvas": list(spec.canvas) if spec and spec.canvas else None,
             "scale": spec.scale if spec else 1.0,
@@ -212,14 +262,68 @@ class PetBridge:
             "role_name": self.chat.role_profile(form).get("name", form),
             "warnings": list(self.shell.skin.warnings[-5:]),
             "health": self.get_health(),
+            "data_dir_source": self._data_dir_resolution.label,
         }
 
     def get_frame_data_uri(self, form: str | None = None, kind: str | None = None) -> str:
-        """显式返回 data: URI（不依赖裸 file://，中文路径 100% 兼容）。"""
+        """显式返回缓存的 data: URI（不依赖裸 file://，中文路径 100% 兼容）。"""
         path = self.shell.skin.resolve(form=form, kind=kind or self.activity)
         if path is None or not path.is_file():
             return ""
-        return self.encode_data_uri(path)
+        return self.encode_data_uri_cached(path)
+
+    def report_pet_diagnostic(
+        self, event: str, detail: str = "", init_ms: int | None = None
+    ) -> dict[str, Any]:
+        """接收前端 pet.html 上报的加载诊断（onerror 次数 / 首帧渲染耗时）。"""
+        ev = str(event or "").strip().lower()
+        clean_detail = str(detail or "").strip()[:160]
+        if ev == "onerror":
+            self._diag_onerror_count += 1
+            if clean_detail:
+                self._diag_last_error = clean_detail
+            self._logger.warning(
+                "[diag] pet img onerror count=%d detail=%s",
+                self._diag_onerror_count,
+                clean_detail,
+            )
+        elif ev == "loaded":
+            if init_ms is not None:
+                try:
+                    self._diag_init_ms = max(0, int(init_ms))
+                except (TypeError, ValueError):
+                    pass
+            self._logger.info(
+                "[diag] pet img loaded init_ms=%d onerror_count=%d detail=%s",
+                self._diag_init_ms,
+                self._diag_onerror_count,
+                clean_detail,
+            )
+        return self.get_diagnostics()
+
+    def get_diagnostics(self) -> dict[str, Any]:
+        """返回供日志与 Next 抽屉展示的启动与皮肤诊断摘要（AG-6a）。"""
+        frame_path = self.shell.current_frame(self.activity)
+        frame_src = self._frame_url_or_data_uri(frame_path)
+        if frame_src.startswith("data:"):
+            display_url = f"{frame_src.split(',', 1)[0]},<cached_base64 len={len(frame_src)}>"
+        else:
+            display_url = frame_src
+        return {
+            "data_dir_level": self._data_dir_resolution.level,
+            "data_dir_source": self._data_dir_resolution.label,
+            "data_dir_path": str(self.data_dir),
+            "skin_source": self.shell.skin.frame_source(frame_path),
+            "active_pack": self.shell.skin.active_pack or "",
+            "active_form": self.shell.skin.active_form or "",
+            "first_frame_url": display_url,
+            "frame_ok": bool(frame_path is not None and frame_path.is_file()),
+            "onerror_count": self._diag_onerror_count,
+            "last_error": self._diag_last_error,
+            "init_elapsed_ms": self._diag_init_ms,
+            "asset_server_ok": bool(self.asset_base_url) and not self._diag_server_fallback,
+            "warnings": list(self.shell.skin.warnings[-8:]),
+        }
 
     def list_skins(self) -> dict[str, Any]:
         """列出全部已装载皮肤包及其形态，供外观页展示与切换。"""
