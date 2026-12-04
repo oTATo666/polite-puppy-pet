@@ -192,18 +192,16 @@ def test_03_three_layer_voice_chain_and_f5_subprocess_cleanup(monkeypatch, tmp_p
             r2 = speech.speak("这是一句全新的任意对话内容测试")
             assert r2["ok"] is True and r2["engine"] == "clone"
 
-            # 3) 第 3 层（AG-6f 默认禁用 SAPI 机械音）：F5 合成失败/超时 → 平滑回落真小狗原声短句包 pack-fallback
+            # 3) AG-6f 定稿：彻底停用 Windows SAPI，F5 合成失败/超时 → 100% 回落真小狗原声 pack-fallback
             monkeypatch.setattr(speech.clone, "speak", lambda t: {"ok": False, "message": "timeout"})
-            r3 = speech.speak("另一句测试三层兜底回落的对话内容")
+            r3 = speech.speak("另一句测试真小狗原声兜底回落的对话内容")
             assert r3["ok"] is True and r3["engine"] == "pack-fallback"
 
-            # 仅当用户显式开启 allow_sapi_fallback 且无短句包时才回落 sapi-fallback
-            speech.allow_sapi_fallback = True
-            speech.sapi_enabled = True
+            # 即使没有短句包也绝不回落 SAPI，安全静默返回 silent
+            assert speech._sapi_speak("测试绝不调用SAPI") is False
             speech.pack.name = ""
-            monkeypatch.setattr(speech, "_sapi_speak", lambda t: True)
-            r4 = speech.speak("再测一次显式开启系统语音时的回落")
-            assert r4["ok"] is True and r4["engine"] == "sapi-fallback"
+            r4 = speech.speak("再测一次无短句包时绝不触发系统机械音")
+            assert r4["ok"] is True and r4.get("silent") is True and r4.get("engine") != "sapi-fallback"
         finally:
             speech.shutdown()
 

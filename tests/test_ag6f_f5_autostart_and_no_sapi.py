@@ -75,8 +75,8 @@ def _seed_puppy_voice_pack(data_dir: Path) -> Path:
 
 
 def test_01_default_disables_sapi_and_falls_back_to_puppy_wav(monkeypatch, tmp_path):
-    """默认 allow_sapi_fallback=False：F5 离线/超时绝不触发 SAPI 机械音，只走真小狗 wav 兜底。"""
-    monkeypatch.delenv("VOICE_ALLOW_SYSTEM", raising=False)
+    """彻底停用 Windows SAPI：即使设置 VOICE_ALLOW_SYSTEM=1 也绝不触发 SAPI，只走 100% 真小狗 wav 兜底。"""
+    monkeypatch.setenv("VOICE_ALLOW_SYSTEM", "1")
     monkeypatch.delenv("VOICE_TTS_URL", raising=False)
     data_dir = tmp_path / "ud_no_sapi"
     _seed_puppy_voice_pack(data_dir)
@@ -87,9 +87,8 @@ def test_01_default_disables_sapi_and_falls_back_to_puppy_wav(monkeypatch, tmp_p
         try:
             assert speech.allow_sapi_fallback is False
             assert speech.sapi_enabled is False
+            assert speech._sapi_speak("绝不能用系统机械音") is False
 
-            sapi_called = []
-            monkeypatch.setattr(speech, "_sapi_speak", lambda t: (sapi_called.append(t), True)[1])
             monkeypatch.setattr(speech.clone, "ready", lambda: True)
             monkeypatch.setattr(speech.clone, "speak", lambda t: {"ok": False, "message": "warming"})
             monkeypatch.setattr(speech.pack, "play_text", lambda p: (True, 0.42))
@@ -98,12 +97,10 @@ def test_01_default_disables_sapi_and_falls_back_to_puppy_wav(monkeypatch, tmp_p
             # 无标点命中、且 F5 正在预热 → 绝不调用 SAPI，走真小狗 pack-fallback
             r1 = speech.speak("今天天气真不错呀，我们去公园散步吧")
             assert r1["ok"] is True and r1["engine"] == "pack-fallback"
-            assert sapi_called == [], f"默认模式绝不允许调用 SAPI 机械音，却被调用了：{sapi_called}"
 
-            # 带情绪 intent 时同样走真小狗 pack-fallback 且不触碰 SAPI
+            # 带情绪 intent 时同样走真小狗 pack-fallback
             r2 = speech.speak("好开心能见到你呀，主人", intent="greet")
             assert r2["ok"] is True and r2["engine"] == "pack-fallback"
-            assert sapi_called == []
         finally:
             speech.shutdown()
     finally:

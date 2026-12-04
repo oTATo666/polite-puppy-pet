@@ -12727,10 +12727,9 @@ class SpeechEngine:
         self.read_mode = (os.environ.get("VOICE_READ_MODE") or "read").strip().lower()
         if self.read_mode not in ("read", "clone", "intent"):
             self.read_mode = "read"
-        # AG-6f：默认禁用 Windows SAPI 系统机械音兜底（绝不冒充小狗说话），
-        # 仅当用户在配置/环境变量中显式开启 VOICE_ALLOW_SYSTEM=1 时才允许回落 SAPI。
-        self.allow_sapi_fallback = env_flag("VOICE_ALLOW_SYSTEM", False)
-        self.sapi_enabled = self.allow_sapi_fallback
+        # AG-6f 定稿：彻底停用 Windows SAPI 系统机械音（任何环境变量/场景下均严禁调用 SAPI）
+        self.allow_sapi_fallback = False
+        self.sapi_enabled = False
         # 系统嗓子的音色贴近：Huihui 基频约 190Hz，参考录音约 242Hz，
         # 用 SSML 的 prosody 抬一点音高、稍快一点，听起来更像克隆音色。
         self._pitch = os.environ.get("VOICE_SAPI_PITCH", "+16")
@@ -13148,19 +13147,20 @@ class SpeechEngine:
                         "voice": f"pack:{self.pack.name}",
                         "engine": "pack-fallback",
                     }
+            # 最终真小狗原声保底：chat.wav（全程 100% 真小狗音色，严禁调用 Windows SAPI）
+            chat_wav = voices_dir() / "profiles" / self.pack.name / "chat.wav"
+            if chat_wav.is_file():
+                played, seconds = self.pack.play_text(chat_wav)
+                if played:
+                    return {
+                        "ok": True,
+                        "duration": seconds,
+                        "voice": f"pack:{self.pack.name}",
+                        "engine": "pack-fallback",
+                    }
 
-        # 仅当用户显式开启 allow_sapi_fallback（VOICE_ALLOW_SYSTEM=1）时才允许回落 SAPI
-        if read_text and self.allow_sapi_fallback and self.sapi_enabled and self._sapi_speak(read_text):
-            log.info("播报引擎=sapi-fallback（用户显式开启 VOICE_ALLOW_SYSTEM）")
-            return {
-                "ok": True,
-                "duration": estimate_speech_seconds(read_text),
-                "voice": self._voice or "系统中文",
-                "engine": "sapi-fallback",
-            }
-
-        # 6) 极端无可用音频设备时返回 silent（不抛异常）
-        log.debug("无可用发声引擎，保持安静（%d 字）", len(clean))
+        # 6) 极端无可用音频设备时返回 silent（不抛异常，绝不回落 Windows SAPI）
+        log.debug("无可用真小狗音频文件，保持安静（%d 字）", len(clean))
         return {
             "ok": True,
             "silent": True,
@@ -13170,21 +13170,8 @@ class SpeechEngine:
         }
 
     def _sapi_speak(self, clean: str) -> bool:
-        """系统 SAPI 逐字朗读。没装组件 / 没有中文嗓子时返回 False。"""
-        if not clean:
-            return False
-        if not self.sapi_enabled:
-            return False
-        self._ensure_thread()
-        if not self._ready.wait(2.0):
-            return False
-        if self._error or not self._zh_voice:
-            return False
-        try:
-            self._queue.put(("speak", clean))
-        except Exception:
-            return False
-        return True
+        """AG-6f 定稿：彻底停用 Windows SAPI 系统机械音，始终返回 False。"""
+        return False
 
     def stop(self) -> dict[str, Any]:
         self.pack.stop()
