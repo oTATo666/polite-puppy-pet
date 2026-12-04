@@ -31,6 +31,19 @@ from app.pet_shell.chat_engine import ChatEngine
 from app.pet_shell.shell import GuiProbe, PetShell
 from app.pet_shell.skin_validator import validate_skin_pack
 from app.pet_shell.voice_player import VoicePlayer
+from app.platform_hub.connectors import (
+    DEFAULT_CAMPUS_BRIDGE_URL,
+    DEFAULT_OLLAMA_URL,
+    DEFAULT_PROMISE_CORE_URL,
+    probe_all_platforms,
+    sanitize_links,
+    validate_hub_link,
+)
+from app.platform_hub.status_server import (
+    DEFAULT_STATUS_API_PORT,
+    PuppyStatusServer,
+    sanitize_public_status,
+)
 from app.promise_bridge.client import PromiseClient
 from app.promise_bridge.contract import UnsafeExternalUrlError, validate_external_url
 from app.promise_bridge.notify import PromiseNotifier
@@ -120,6 +133,9 @@ class PetBridge:
         self.audio = audio_player or MciSongPlayer(self.data_dir)
         # AG-4a：promise.enabled 默认 False，构造时不启线程不发网络请求
         self._promise_poller: PromisePoller | None = promise_poller
+        # AG-5：platform_hub.expose_status_api 默认 False，构造时不绑端口不启线程
+        self._status_server: PuppyStatusServer | None = None
+        self._last_hub_probe: dict[str, Any] | None = None
 
     # ---------- 内部辅助 ----------
     def _load_cfg(self) -> dict[str, Any]:
@@ -620,6 +636,186 @@ class PetBridge:
         target = str(url) if url else str(self.cfg.get("promise", {}).get("web_url") or "")
         try:
             safe_url = validate_external_url(target)
+        except UnsafeExternalUrlError as exc:
+            return {"ok": False, "error": str(exc)}
+        opener = self._on_open_url or webbrowser.open
+        opener(safe_url)
+        return {"ok": True, "url": safe_url}
+
+    # ---------- AG-5 多平台互联中枢（只读探测 + 可选 :7205 最小状态桥） ----------
+    def _build_public_puppy_status(self) -> dict[str, Any]:
+        """构造供 :7205 /api/puppy/status 对外返回的最小只读元数据（零正文/零路径/零凭据）。"""
+        from app import main as app_main
+
+        form = self.shell.skin.active_form or "academy"
+        skin = self.shell.skin.active_pack or "unknown"
+        health_info = self.get_health()
+        health_ok = not bool(health_info.get("alert", True))
+
+        reports = self.list_reports(limit=20)
+        chosen = next((r for r in reports if r.get("kind") == "formal"), None) or (
+            reports[0] if reports else None
+        )
+        latest_report_date = str(chosen.get("date") or "") if chosen else ""
+
+        open_count = 0
+        conn = db.init_db(self.db_file)
+        try:
+            counts = commit_store.count_by_status(conn)
+            open_count = int(counts.get("candidate", 0)) + int(counts.get("confirmed", 0))
+        finally:
+            conn.close()
+
+        return sanitize_public_status({
+            "version": getattr(app_main, "__version__", "unknown"),
+            "active_form": form,
+            "active_skin": skin,
+            "health_ok": health_ok,
+            "latest_report_date": latest_report_date,
+            "open_commitments_count": open_count,
+        })
+
+    def start_status_server(self) -> bool:
+        """仅当 platform_hub.expose_status_api 为 True 时启动 127.0.0.1:7205 只读状态服务。"""
+        self.cfg = self._load_cfg()
+        hub_cfg = self.cfg.get("platform_hub", {})
+        if not bool(hub_cfg.get("expose_status_api", False)):
+            return False
+        port = int(hub_cfg.get("status_api_port", DEFAULT_STATUS_API_PORT))
+        if self._status_server is not None and self._status_server.port != port:
+            self._status_server.stop(timeout=1.0)
+            self._status_server = None
+        if self._status_server is None:
+            from app import main as app_main
+
+            self._status_server = PuppyStatusServer(
+                self._build_public_puppy_status,
+                port=port,
+                version=getattr(app_main, "__version__", "unknown"),
+            )
+        return self._status_server.start()
+
+    def stop_status_server(self, timeout: float = 1.0) -> bool:
+        srv = self._status_server
+        if srv is None:
+            return True
+        return srv.stop(timeout=timeout)
+
+    def hub_status(self, *, refresh: bool = False) -> dict[str, Any]:
+        """返回多平台互联中枢状态、3 路只读探测结果、白名单快捷链接与 :7205 服务态。"""
+        self.cfg = self._load_cfg()
+        hub_cfg = self.cfg.get("platform_hub", {})
+        p_cfg = self.cfg.get("promise", {})
+
+        promise_url = str(p_cfg.get("base_url") or DEFAULT_PROMISE_CORE_URL)
+        campus_url = str(hub_cfg.get("campus_bridge_url") or DEFAULT_CAMPUS_BRIDGE_URL)
+        ollama_url = str(hub_cfg.get("ollama_url") or DEFAULT_OLLAMA_URL)
+
+        if refresh:
+            self._last_hub_probe = probe_all_platforms(
+                promise_url=promise_url,
+                campus_url=campus_url,
+                ollama_url=ollama_url,
+                existing_promise_snapshot=self.promise_snapshot(),
+                probe_promise_live=True,
+                connect_timeout_s=float(p_cfg.get("connect_timeout_s", 1.5)),
+                read_timeout_s=float(p_cfg.get("read_timeout_s", 3.0)),
+            )
+
+        platforms = self._last_hub_probe
+        if platforms is None:
+            promise_snap = self.promise_snapshot()
+            p_online = bool(isinstance(promise_snap, dict) and promise_snap.get("online"))
+            platforms = {
+                "promise_core": {
+                    "id": "promise_core",
+                    "name": "诺言 Core",
+                    "url": promise_url,
+                    "online": p_online,
+                    "status": "online" if p_online else "offline",
+                    "detail": "在线" if p_online else "未探测（点击刷新）",
+                },
+                "campus_bridge": {
+                    "id": "campus_bridge",
+                    "name": "校园伴读桥",
+                    "url": campus_url,
+                    "audit_url": f"{campus_url.rstrip('/')}/audit",
+                    "online": False,
+                    "status": "offline",
+                    "pending_audit_count": 0,
+                    "detail": "未探测（点击刷新）",
+                },
+                "ollama": {
+                    "id": "ollama",
+                    "name": "Ollama 本地模型",
+                    "url": ollama_url,
+                    "online": False,
+                    "status": "offline",
+                    "models": [],
+                    "model_count": 0,
+                    "detail": "未探测（点击刷新）",
+                },
+                "online_count": 1 if p_online else 0,
+                "total_count": 3,
+                "checked_at": "",
+            }
+            platforms["services"] = [
+                platforms["promise_core"],
+                platforms["campus_bridge"],
+                platforms["ollama"],
+            ]
+
+        safe_links, rejected_links = sanitize_links(
+            hub_cfg.get("links", []),
+            campus_bridge_url=campus_url,
+            include_local_audit=True,
+        )
+        expose = bool(hub_cfg.get("expose_status_api", False))
+        cfg_port = int(hub_cfg.get("status_api_port", DEFAULT_STATUS_API_PORT))
+        srv_running = bool(self._status_server and self._status_server.running)
+        srv_port = self._status_server.port if (self._status_server and srv_running) else cfg_port
+        return {
+            "platforms": platforms,
+            "links": safe_links,
+            "rejected_links_count": len(rejected_links),
+            "status_api": {
+                "enabled": expose,
+                "running": srv_running,
+                "host": "127.0.0.1",
+                "port": srv_port,
+                "base_url": f"http://127.0.0.1:{srv_port}",
+                "endpoints": ["/healthz", "/api/puppy/status"],
+                "last_error": self._status_server.last_error if self._status_server else "",
+            },
+        }
+
+    def hub_refresh(self) -> dict[str, Any]:
+        return {"ok": True, "hub": self.hub_status(refresh=True)}
+
+    def hub_set_status_api_enabled(self, enabled: bool) -> dict[str, Any]:
+        flag = bool(enabled)
+        self.cfg = self._load_cfg()
+        self.cfg.setdefault("platform_hub", {})["expose_status_api"] = flag
+        config.save_config(self.cfg_path, self.cfg)
+        ok = True
+        err = ""
+        if flag:
+            ok = self.start_status_server()
+            if not ok and self._status_server is not None:
+                err = self._status_server.last_error
+        else:
+            self.stop_status_server(timeout=1.0)
+        return {
+            "ok": ok,
+            "enabled": flag,
+            "running": bool(self._status_server and self._status_server.running),
+            "error": err,
+            "hub": self.hub_status(refresh=False),
+        }
+
+    def hub_open_link(self, url: str) -> dict[str, Any]:
+        try:
+            safe_url = validate_hub_link(str(url or ""))
         except UnsafeExternalUrlError as exc:
             return {"ok": False, "error": str(exc)}
         opener = self._on_open_url or webbrowser.open

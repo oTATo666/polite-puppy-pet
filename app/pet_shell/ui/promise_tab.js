@@ -1,4 +1,4 @@
-/* AG-4a · 诺言协同只读页（严格只用 textContent + createElement 渲染，零 HTML 字符串拼接） */
+/* AG-4a + AG-5 · 平台互联与诺言协同只读页（严格只用 textContent + createElement 渲染，零 HTML 拼接） */
 (() => {
   function getApi() {
     if (window.pywebview && window.pywebview.api) return window.pywebview.api;
@@ -11,6 +11,98 @@
     if (className) el.className = className;
     if (text !== undefined && text !== null) el.textContent = String(text);
     return el;
+  }
+
+  function renderHub(hub) {
+    const onlineBadge = document.getElementById("hub-online-badge");
+    const hubMeta = document.getElementById("hub-meta");
+    const servicesBox = document.getElementById("hub-services-list");
+    const linksRow = document.getElementById("hub-links-row");
+    const chkApi = document.getElementById("chk-hub-status-api");
+    const apiBadge = document.getElementById("hub-status-api-badge");
+    const apiMeta = document.getElementById("hub-status-api-meta");
+    if (!hub) return;
+
+    const platforms = hub.platforms || {};
+    const services = Array.isArray(platforms.services) ? platforms.services : [];
+    const onlineCount = Number(platforms.online_count || 0);
+    const totalCount = Number(platforms.total_count || services.length || 3);
+
+    if (onlineBadge) {
+      onlineBadge.className = "badge " + (onlineCount > 0 ? "ok" : "warn");
+      onlineBadge.textContent = "在线 " + String(onlineCount) + " / " + String(totalCount);
+    }
+    if (hubMeta) {
+      hubMeta.textContent =
+        "本机回环只读探测 ｜ 最近刷新：" + (platforms.checked_at || "待探测");
+    }
+
+    if (servicesBox) {
+      servicesBox.replaceChildren();
+      if (!services.length) {
+        servicesBox.appendChild(makeEl("div", "暂无已配置的平台探测项。", "muted"));
+      } else {
+        services.forEach((svc) => {
+          const row = makeEl("div", null, "row");
+          row.style.justifyContent = "space-between";
+          row.style.padding = "8px 10px";
+          row.style.border = "1px solid var(--line)";
+          row.style.borderRadius = "8px";
+
+          const left = makeEl("div");
+          const title = makeEl("div", (svc.name || svc.id || "") + "  (" + (svc.url || "") + ")");
+          title.style.fontWeight = "600";
+          const detail = makeEl("div", svc.detail || (svc.online ? "在线" : "离线"), "muted");
+          left.appendChild(title);
+          left.appendChild(detail);
+
+          const statusBadge = makeEl(
+            "span",
+            svc.online ? "online" : "offline",
+            "badge " + (svc.online ? "ok" : "warn")
+          );
+          row.appendChild(left);
+          row.appendChild(statusBadge);
+          servicesBox.appendChild(row);
+        });
+      }
+    }
+
+    if (linksRow) {
+      linksRow.replaceChildren();
+      const links = Array.isArray(hub.links) ? hub.links : [];
+      if (!links.length) {
+        linksRow.appendChild(makeEl("span", "暂无可用快捷入口。", "muted"));
+      } else {
+        links.forEach((lnk) => {
+          const btn = makeEl("button", (lnk.label || lnk.id || "打开") + " ↗", "btn");
+          btn.title = String(lnk.url || "");
+          btn.addEventListener("click", async () => {
+            const api = getApi();
+            if (!api || !api.hub_open_link) return;
+            await api.hub_open_link(String(lnk.url || ""));
+          });
+          linksRow.appendChild(btn);
+        });
+      }
+    }
+
+    const statusApi = hub.status_api || {};
+    const enabled = Boolean(statusApi.enabled);
+    const running = Boolean(statusApi.running);
+    if (chkApi) chkApi.checked = enabled;
+    if (apiBadge) {
+      apiBadge.className = "badge " + (running ? "ok" : "warn");
+      apiBadge.textContent = running
+        ? "监听中 :" + String(statusApi.port || 7205)
+        : (enabled ? "启动失败" : "已关闭");
+    }
+    if (apiMeta) {
+      const base = statusApi.base_url || ("http://127.0.0.1:" + String(statusApi.port || 7205));
+      const errText = statusApi.last_error ? (" ｜ 异常：" + String(statusApi.last_error)) : "";
+      apiMeta.textContent =
+        "端点：" + base + "/healthz 与 " + base + "/api/puppy/status（仅版本/形态/健康态/日报日期/未处理承诺数，零敏感正文）" + errText;
+    }
   }
 
   function renderStatus(st) {
@@ -90,12 +182,25 @@
       const st = await api.promise_status();
       renderStatus(st);
     } catch (_e) {}
+    try {
+      if (api.hub_status) {
+        const hub = await api.hub_status();
+        renderHub(hub);
+      }
+      if (api.hub_refresh) {
+        const refreshed = await api.hub_refresh();
+        if (refreshed && refreshed.hub) renderHub(refreshed.hub);
+      }
+    } catch (_e) {}
   }
 
   function bindEvents() {
     const chk = document.getElementById("chk-promise-enabled");
     const btnRefresh = document.getElementById("btn-promise-refresh");
     const btnOpenWeb = document.getElementById("btn-promise-open-web");
+    const btnHubRefresh = document.getElementById("btn-hub-refresh");
+    const chkHubApi = document.getElementById("chk-hub-status-api");
+
     if (chk) {
       chk.addEventListener("change", async (e) => {
         const api = getApi();
@@ -117,6 +222,27 @@
         const api = getApi();
         if (!api) return;
         await api.promise_open_workbench();
+      });
+    }
+    if (btnHubRefresh) {
+      btnHubRefresh.addEventListener("click", async () => {
+        const api = getApi();
+        if (!api || !api.hub_refresh) return;
+        btnHubRefresh.disabled = true;
+        try {
+          const res = await api.hub_refresh();
+          if (res && res.hub) renderHub(res.hub);
+        } finally {
+          btnHubRefresh.disabled = false;
+        }
+      });
+    }
+    if (chkHubApi) {
+      chkHubApi.addEventListener("change", async (e) => {
+        const api = getApi();
+        if (!api || !api.hub_set_status_api_enabled) return;
+        const res = await api.hub_set_status_api_enabled(Boolean(e.target.checked));
+        if (res && res.hub) renderHub(res.hub);
       });
     }
   }

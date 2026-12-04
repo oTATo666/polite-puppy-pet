@@ -131,7 +131,7 @@
       <button class="tab" data-tab="verify">验收台（A）</button>
       <button class="tab" data-tab="archaeology">版本谱系（B）</button>
       <button class="tab" data-tab="commitments">承诺账本（C）</button>
-      <button class="tab" data-tab="promise">诺言协同</button>
+      <button class="tab" data-tab="promise">平台互联</button>
       <button class="tab" data-tab="appearance">外观与设置</button>
     </div>
     <span id="health-badge" class="badge warn">加载中…</span>
@@ -236,8 +236,44 @@
       </div>
     </section>
 
-    <!-- 4.5 诺言协同（AG-4a 只读感知；配对/急停/派单仅置灰占位） -->
+    <!-- 4.5 平台互联（AG-5 多平台互联中枢 + AG-4a 诺言只读协同） -->
     <section class="pane" id="pane-promise">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;">
+          <div>
+            <h3 style="margin-bottom:4px;">多平台在线状态一览（只读探测 · AG-5）</h3>
+            <div class="muted" id="hub-meta">仅通过本机回环 HTTP 探活，离线服务静默降级</div>
+          </div>
+          <div class="row">
+            <span id="hub-online-badge" class="badge warn">待探测</span>
+            <button class="btn primary" id="btn-hub-refresh">一键刷新</button>
+          </div>
+        </div>
+        <div id="hub-services-list" style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
+          <div class="muted">加载多平台状态中…</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+          <h3 style="margin:0;">快捷直达（仅白名单协议）</h3>
+          <span class="muted">放行 https:// 与 http://127.0.0.1</span>
+        </div>
+        <div class="row" id="hub-links-row">
+          <span class="muted">加载快捷入口中…</span>
+        </div>
+        <div class="row" style="margin-top:12px; padding-top:10px; border-top:1px solid var(--line); justify-content:space-between;">
+          <label class="row" style="cursor:pointer;">
+            <input type="checkbox" id="chk-hub-status-api" />
+            <span>开放本机只读状态接口 :7205（仅 127.0.0.1，默认关闭）</span>
+          </label>
+          <span id="hub-status-api-badge" class="badge warn">已关闭</span>
+        </div>
+        <div class="muted" id="hub-status-api-meta" style="margin-top:6px;">
+          仅暴露 GET /healthz 与 GET /api/puppy/status（仅版本/形态/健康态/日报日期/未处理承诺数，零敏感正文）
+        </div>
+      </div>
+
       <div class="card">
         <div class="row" style="justify-content:space-between;">
           <div>

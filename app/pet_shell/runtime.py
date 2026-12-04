@@ -84,6 +84,10 @@ ALLOWED_BRIDGE_METHODS: frozenset[str] = frozenset({
     "promise_refresh",
     "promise_set_enabled",
     "promise_open_workbench",
+    "hub_status",
+    "hub_refresh",
+    "hub_set_status_api_enabled",
+    "hub_open_link",
 })
 
 
@@ -547,7 +551,7 @@ class GuiRuntime:
                 return
             self._exiting = True
         self.logger.info("GUI 正在优雅退出...")
-        # 0. 先停止外置曲库播放与诺言只读轮询（释放 MCI 句柄并 1s 内回收轮询线程）
+        # 0. 先停止外置曲库播放、诺言只读轮询与 :7205 只读状态服务（1s 内回收线程与端口）
         if self.bridge is not None:
             try:
                 self.bridge.stop_song()
@@ -555,6 +559,10 @@ class GuiRuntime:
                 pass
             try:
                 self.bridge.stop_promise_poller(timeout=1.0)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self.bridge.stop_status_server(timeout=1.0)
             except Exception:  # noqa: BLE001
                 pass
         # 1. 注销 Win32 热键
@@ -717,6 +725,7 @@ class GuiRuntime:
                 self._hotkey_listener.start(self.shell.hotkey.hotkey, self.toggle_panel)
             if self.bridge is not None:
                 self.bridge.start_promise_poller()
+                self.bridge.start_status_server()
 
         try:
             webview.start(_after_start, gui="edgechromium")

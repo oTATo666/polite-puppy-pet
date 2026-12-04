@@ -95,6 +95,29 @@ DEFAULTS: dict[str, Any] = {
     "voice": {
         "muted": False,
     },
+    "platform_hub": {
+        "expose_status_api": False,
+        "status_api_port": 7205,
+        "campus_bridge_url": "http://127.0.0.1:7210",
+        "ollama_url": "http://127.0.0.1:11434",
+        "links": [
+            {
+                "id": "promise_web",
+                "label": "线上诺言",
+                "url": "https://37nbt48zmo8efo7jnqv.traesite.cn/",
+            },
+            {
+                "id": "promise_lite",
+                "label": "PROMISE Hybrid Lite",
+                "url": "https://promise-hybrid-lite.web.app",
+            },
+            {
+                "id": "github",
+                "label": "GitHub",
+                "url": "https://github.com/oTATo666",
+            },
+        ],
+    },
 }
 
 _FORBIDDEN_KEYS = {
