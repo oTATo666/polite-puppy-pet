@@ -38,11 +38,14 @@ REQUIRED_LEGACY_API_METHODS: tuple[str, ...] = (
 )
 
 
-def load_legacy_module(data_dir: Path | None = None) -> Any:
+def load_legacy_module(data_dir: Path | None = None, *, force_reload: bool = False) -> Any:
     """惰性加载 legacy_v29/main.py，并把外置目录安全绑定到 user_data/。"""
     mod_name = "_ppn_legacy_v29_main"
-    if mod_name in sys.modules:
-        return sys.modules[mod_name]
+    if not force_reload and mod_name in sys.modules:
+        mod = sys.modules[mod_name]
+        if data_dir is not None:
+            _bind_external_dirs(mod, Path(data_dir))
+        return mod
 
     legacy_dir = resources.resource_path("legacy_v29")
     main_file = legacy_dir / "main.py"
@@ -57,6 +60,9 @@ def load_legacy_module(data_dir: Path | None = None) -> Any:
     if repo_root not in sys.path:
         sys.path.insert(0, repo_root)
 
+    if force_reload:
+        sys.modules.pop(mod_name, None)
+
     spec = importlib.util.spec_from_file_location(mod_name, str(main_file))
     if spec is None or spec.loader is None:
         raise RuntimeError("无法构造 legacy_v29/main.py 模块规范")
@@ -70,15 +76,37 @@ def load_legacy_module(data_dir: Path | None = None) -> Any:
 
 
 def _bind_external_dirs(mod: Any, data_dir: Path) -> None:
-    """将旧版表情包、语音与技能目录绑定至外置 user_data/，不污染 repo/。"""
+    """将旧版可写数据、表情包、语音与本地大脑路径安全绑定至外置 user_data/ 与只读资源目录。"""
     ud_v29 = data_dir / "v29_data"
     ud_v29.mkdir(parents=True, exist_ok=True)
+    if hasattr(mod, "set_external_data_dir"):
+        mod.set_external_data_dir(ud_v29)
+
     stickers = ud_v29 / "表情包"
     if stickers.is_dir():
         mod.sticker_dir = lambda _s=stickers: _s
+
     voices_root = data_dir / "voices"
-    if voices_root.is_dir() and hasattr(mod, "VOICE_ROOT"):
+    voices_root.mkdir(parents=True, exist_ok=True)
+    if hasattr(mod, "set_external_voices_dir"):
+        mod.set_external_voices_dir(voices_root)
+    elif hasattr(mod, "VOICE_ROOT"):
         mod.VOICE_ROOT = voices_root
+
+    # 显式把 local_brain.data_path 指向当前有效 legacy_v29/brain.json（兼容开发态与冻结态）
+    try:
+        import local_brain as _lb
+
+        brain_file = resources.resource_path(Path("legacy_v29") / "brain.json")
+        if brain_file.is_file():
+            _lb.data_path(brain_file)
+            _lb.load(force=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 重置 SuperPackSlot 缓存，确保按最新 addons_root() + data_dir() 挂载 addons/super_pack/
+    if hasattr(mod, "_SUPER_SLOT_CACHE") and isinstance(mod._SUPER_SLOT_CACHE, dict):
+        mod._SUPER_SLOT_CACHE["slot"] = None
 
 
 class CombinedWindowApi:
@@ -262,6 +290,7 @@ class LegacyV29Host:
         for fn in (
             lambda: app.voice.stop(),
             lambda: app.speech.shutdown(),
+            lambda: getattr(self._mod, "stop_clone_service", lambda: None)(),
             lambda: app.server.stop(),
         ):
             try:

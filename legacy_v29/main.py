@@ -356,10 +356,21 @@ log = logging.getLogger("polite-puppy")
 # 路径
 # ---------------------------------------------------------------------------
 def bundle_dir() -> Path:
-    """index.html / dog_girl.png 所在目录（兼容 PyInstaller onefile）。"""
+    """index.html / dog_girl.png / brain.json 所在目录（兼容开发态、PyInstaller onefile 与 Next _internal/legacy_v29）。"""
+    here = Path(__file__).resolve().parent
     if getattr(sys, "frozen", False):
-        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
-    return Path(__file__).resolve().parent
+        meipass = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+        # 1) PolitePuppyNext 冻结态：--add-data legacy_v29;legacy_v29 位于 _internal/legacy_v29
+        if (meipass / "legacy_v29" / "index.html").is_file():
+            return (meipass / "legacy_v29").resolve()
+        # 2) 按当前模块真实 __file__ 定位（兼容磁盘解包与桌面独立运行）
+        if (here / "index.html").is_file():
+            return here
+        # 3) 兼容经典 v2.9 独立打包（index.html 直接在 _MEIPASS 根）
+        if (meipass / "index.html").is_file():
+            return meipass.resolve()
+        return here
+    return here
 
 
 def exe_dir() -> Path:
@@ -379,15 +390,36 @@ def app_root() -> Path:
 
 
 def tools_dir() -> Path:
-    """tools 目录：优先 exe 旁边那份（真实磁盘），其次包内/项目根。
-
-    ⚠ 别再写 ROOT / "tools"：冻结后 ROOT 是 _MEIPASS 临时解包目录，
-    往 exe 旁边丢模块它根本看不见——voice_identity 当初就是这么失效的。
-    """
+    """tools 目录：优先 exe 旁边那份（真实磁盘），其次包内 _internal/legacy_v29/tools 或源码根。"""
     disk = exe_dir() / "tools"
     if disk.is_dir():
         return disk
+    bundled = bundle_dir() / "tools"
+    if bundled.is_dir():
+        return bundled
     return ROOT / "tools"
+
+
+def addons_root() -> Path:
+    """addons/super_pack/ 宿主根目录（兼容开发态 repo/addons 与冻结态 _internal/addons）。"""
+    cands: list[Path] = [exe_dir(), bundle_dir(), bundle_dir().parent]
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            cands.append(Path(meipass))
+    for base in cands:
+        try:
+            if (base / "addons" / "super_pack" / "entry.py").is_file():
+                return base.resolve()
+        except OSError:
+            continue
+    for base in cands:
+        try:
+            if (base / "addons").is_dir():
+                return base.resolve()
+        except OSError:
+            continue
+    return bundle_dir()
 
 
 def sticker_dir() -> Path:
@@ -411,11 +443,11 @@ def builtin_sticker_names() -> frozenset:
     只允许发生在源码模式。
     """
     try:
-        p = exe_dir() / "sticker_manifest.json"
-        if p.is_file():
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return frozenset(str(x) for x in data)
+        for p in (exe_dir() / "sticker_manifest.json", bundle_dir() / "sticker_manifest.json"):
+            if p.is_file():
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    return frozenset(str(x) for x in data)
     except (OSError, ValueError):
         pass
     if getattr(sys, "frozen", False):
@@ -584,7 +616,8 @@ def _skins_catalog() -> dict[str, Any]:
 
 
 def ppt_dir() -> Path:
-    d = exe_dir() / "生成" / "PPT"
+    base = data_dir() if getattr(sys, "frozen", False) else exe_dir()
+    d = base / "生成" / "PPT"
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -593,8 +626,9 @@ def ppt_dir() -> Path:
 
 
 def image_dir() -> Path:
-    """图文生成落盘目录（exe 旁边的 生成/图片/）。"""
-    d = exe_dir() / "生成" / "图片"
+    """图文生成落盘目录（冻结态落数据目录，开发态落程序旁 生成/图片/）。"""
+    base = data_dir() if getattr(sys, "frozen", False) else exe_dir()
+    d = base / "生成" / "图片"
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -1284,6 +1318,23 @@ DIARY_FILE = data_dir() / "memory_diary.txt"
 DATA_DIR = appdata_dir()
 LOG_FILE = DATA_DIR / "pet.log"
 CONFIG_FILE = DATA_DIR / "settings.json"
+
+
+def set_external_data_dir(path: Path | str) -> Path:
+    """AG-6e：将 v2.9 可写数据统一绑定到外置 user_data/v29_data/，不污染 repo/ 或 _internal/。"""
+    global DATA_DIR, LOG_FILE, CONFIG_FILE, DIARY_FILE
+    root = Path(path).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    os.environ["POLITE_PUPPY_DATA"] = str(root)
+    DATA_DIR = root
+    LOG_FILE = root / "pet.log"
+    CONFIG_FILE = root / "settings.json"
+    DIARY_FILE = data_dir() / "memory_diary.txt"
+    try:
+        identity.bind(CONFIG_FILE, _agent_persona_path())
+    except Exception:
+        pass
+    return root
 
 # N-24：身份名统一从 identity.py 取（settings.json 的 identity 优先，
 # 其次 exe 旁 persona.json）。个人版行为不变，外发版自动落到中性名。
@@ -3839,7 +3890,7 @@ def _super_slot():
         return None
     s = _SUPER_SLOT_CACHE.get("slot")
     if s is None:
-        s = super_slot.SuperPackSlot(exe_dir(), data_dir())
+        s = super_slot.SuperPackSlot(addons_root(), data_dir())
         _SUPER_SLOT_CACHE["slot"] = s
     return s
 
@@ -5974,6 +6025,17 @@ class _LocalHTTPServer(ThreadingHTTPServer):
     """前端页面偶尔会主动断开连接（关窗口/刷新），别把 ConnectionReset 打成异常栈。"""
 
     daemon_threads = True
+    # Windows 上 SO_REUSEADDR 会允许双进程同时绑定 8765 导致请求被旧进程劫持（表现为 404/401）；
+    # 改为 Windows 禁用 reuse 且启用 SO_EXCLUSIVEADDRUSE，冲突时自动顺延至下一个空闲端口。
+    allow_reuse_address = (sys.platform != "win32")
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        super().server_bind()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         exc = sys.exc_info()[1]
@@ -5981,7 +6043,6 @@ class _LocalHTTPServer(ThreadingHTTPServer):
             log.debug("客户端断开：%s", client_address)
             return
         super().handle_error(request, client_address)
-    allow_reuse_address = True
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -11375,14 +11436,27 @@ class VoiceEngine:
 # ---------------------------------------------------------------------------
 # 语音素材包：用自己的录音说话
 # ---------------------------------------------------------------------------
-def _voices_base() -> Path:
-    """voices/ 所在根目录：优先 exe 同级（支持外部替换），其次包内 _internal。"""
+VOICES_DIR: Path | None = None
+
+
+def voices_dir() -> Path:
+    """返回标准 voices/ 根目录（优先外部绑定 VOICES_DIR / PUPPY_VOICES_DIR，其次 exe 旁或包内）。"""
+    if VOICES_DIR is not None:
+        return VOICES_DIR
+    env_v = (os.environ.get("PUPPY_VOICES_DIR") or "").strip()
+    if env_v:
+        return Path(env_v).expanduser().resolve()
     if getattr(sys, "frozen", False):
-        disk = exe_dir()
-        if (disk / "voices").is_dir():
+        disk = exe_dir() / "voices"
+        if disk.is_dir():
             return disk
-        return bundle_dir()
-    return ROOT
+        return bundle_dir() / "voices"
+    return ROOT / "voices"
+
+
+def _voices_base() -> Path:
+    """voices/ 的上级目录（兼容既有调用点）。"""
+    return voices_dir().parent
 
 
 def _voices_root() -> Path:
@@ -11391,34 +11465,45 @@ def _voices_root() -> Path:
     一个音色档案里既有参考音频（ref.wav），又有它自己的台词库（manifest.json），
     所以 VoicePack 直接把档案当"语音包"用：命中台词 0 延迟播，没命中才去合成。
     """
-    base = _voices_base()
-    prof = base / "voices" / "profiles"
-    return prof if prof.is_dir() else (base / "voices")
+    vdir = voices_dir()
+    prof = vdir / "profiles"
+    return prof if prof.is_dir() else vdir
+
+
+def set_external_voices_dir(path: Path | str) -> Path:
+    """AG-6e：强制将总框架 VOICES_DIR / VOICE_ROOT 绑定至外置 user_data/voices/。"""
+    global VOICES_DIR, VOICE_ROOT
+    resolved = Path(path).expanduser().resolve()
+    resolved.mkdir(parents=True, exist_ok=True)
+    VOICES_DIR = resolved
+    os.environ["PUPPY_VOICES_DIR"] = str(resolved)
+    VOICE_ROOT = _voices_root()
+    return resolved
 
 
 def active_voice_profile() -> dict[str, Any]:
     """当前启用的音色档案（voices/active.json → profiles/<id>/profile.json）。"""
-    base = _voices_base()
+    vdir = voices_dir()
     try:
-        data = json.loads((base / "voices" / "active.json").read_text("utf-8"))
+        data = json.loads((vdir / "active.json").read_text("utf-8"))
         pid = str(data.get("id") or "")
     except (OSError, ValueError):
         pid = ""
     if not pid:
         return {}
     try:
-        prof = json.loads((base / "voices" / "profiles" / pid / "profile.json").read_text("utf-8"))
+        prof = json.loads((vdir / "profiles" / pid / "profile.json").read_text("utf-8"))
     except (OSError, ValueError):
         return {}
     prof["id"] = pid
-    prof["dir"] = str(base / "voices" / "profiles" / pid)
+    prof["dir"] = str(vdir / "profiles" / pid)
     return prof
 
 
 def list_voice_profiles() -> dict[str, Any]:
     """列出所有音色档案（给 /api/voices 和前端"音色"面板用）。"""
-    base = _voices_base()
-    root = base / "voices" / "profiles"
+    vdir = voices_dir()
+    root = vdir / "profiles"
     active = active_voice_profile().get("id") or ""
     items = []
     try:
@@ -11736,15 +11821,16 @@ def _port_listening(host: str, port: int) -> bool:
         return False
 
 
-def clone_python() -> Path | None:
-    """克隆环境用哪个 Python。
+_CLONE_SERVER_PROC: subprocess.Popen | None = None
 
-    原来这里写死了作者本机那个带盘符和用户名的绝对路径：
-    换台机器必坏，还把用户名泄在源码里。现在只认环境变量和程序目录下的相对位置：
+
+def clone_python() -> Path | None:
+    """克隆环境用哪个 Python（只读探测，绝不改动环境内任何套件）。
+
+    优先级：
       1. 环境变量 F5_PYTHON（绝对路径，或相对程序目录的路径）；
-      2. 程序目录下的 .venv\\Scripts\\python.exe；
-      3. 程序目录下的 voice-clone-env\\Scripts\\python.exe。
-    都找不到就返回 None —— 说明这台机器没装 GPU 语音环境，跳过自动拉起即可。
+      2. 程序目录下的 .venv\\Scripts\\python.exe 或 voice-clone-env\\Scripts\\python.exe；
+      3. 用户主目录下 WorkBuddy\\voice-clone-env\\Scripts\\python.exe。
     """
     raw = (os.environ.get("F5_PYTHON") or "").strip()
     if raw:
@@ -11754,8 +11840,11 @@ def clone_python() -> Path | None:
         if p.is_file():
             return p
         log.info("F5_PYTHON 指向的解释器不存在：%s", p)
-    for cand in (app_root() / ".venv" / "Scripts" / "python.exe",
-                 app_root() / "voice-clone-env" / "Scripts" / "python.exe"):
+    for cand in (
+        app_root() / ".venv" / "Scripts" / "python.exe",
+        app_root() / "voice-clone-env" / "Scripts" / "python.exe",
+        Path.home() / "WorkBuddy" / "voice-clone-env" / "Scripts" / "python.exe",
+    ):
         try:
             if cand.is_file():
                 return cand
@@ -11765,11 +11854,8 @@ def clone_python() -> Path | None:
 
 
 def launch_clone_service(force: bool = False) -> bool:
-    """本机 F5 克隆服务没在跑就拉起来。
-
-    克隆服务是独立进程（voice-clone-env），warmup 要十几秒；用户点开就说时它
-    可能还没起来，所以合成失败时也要能再拉一次，而不是整条语音链路沉默。
-    """
+    """按需拉起本机 F5-TTS 独立子进程（仅绑 127.0.0.1，加载外置 user_data/voices/）。"""
+    global _CLONE_SERVER_PROC
     url = (os.environ.get("VOICE_TTS_URL") or "").strip()
     if not url:
         return False
@@ -11783,27 +11869,60 @@ def launch_clone_service(force: bool = False) -> bool:
         return True
 
     env_py = clone_python()
-    # frozen 时 __file__ 在 _MEIPASS（临时解包目录），服务脚本要用 exe_dir() 定位
-    server = exe_dir() / "tools" / "f5_server.py"
+    server = tools_dir() / "f5_server.py"
     if env_py is None or not server.is_file():
         log.info("找不到 F5 服务环境/脚本（F5_PYTHON 未设置，或缺 %s），跳过自动拉起",
                  server.name)
         return False
     try:
-        import subprocess
-
         flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
                  | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                  | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
-        subprocess.Popen(
-            [str(env_py), str(server), "--port", str(port)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        child_env = dict(os.environ)
+        child_env["PUPPY_VOICES_DIR"] = str(voices_dir())
+        _CLONE_SERVER_PROC = subprocess.Popen(
+            [
+                str(env_py),
+                str(server),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--voices-dir",
+                str(voices_dir()),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=child_env,
             creationflags=flags,
         )
-        log.info("已拉起克隆 TTS 服务：%s", url)
+        log.info("已拉起克隆 TTS 服务：%s (pid=%s, voices=%s)", url, _CLONE_SERVER_PROC.pid, voices_dir())
         return True
     except Exception:
         log.warning("拉起克隆 TTS 服务失败（可手动启动 f5_server.py）", exc_info=True)
+        return False
+
+
+def stop_clone_service(timeout: float = 2.0) -> bool:
+    """优雅回收由桌宠拉起的 F5-TTS 独立子进程，确保托盘退出 0 残留。"""
+    global _CLONE_SERVER_PROC
+    proc = _CLONE_SERVER_PROC
+    _CLONE_SERVER_PROC = None
+    if proc is None:
+        return True
+    try:
+        if proc.poll() is not None:
+            return True
+        proc.terminate()
+        try:
+            proc.wait(timeout=max(0.2, float(timeout)))
+            return True
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=1.0)
+            return True
+    except Exception:
+        log.debug("回收 F5 子进程异常", exc_info=True)
         return False
 
 
@@ -12745,9 +12864,12 @@ class SpeechEngine:
         """未启动克隆服务时，从当前小狗语音包中按语义挑选一条贴合短句（防连续重复）。"""
         if not self.pack.name:
             return None
-        folder = Path(getattr(self.pack, "dir", ROOT / "voices" / "profiles" / self.pack.name))
+        vdir = voices_dir()
+        folder = Path(getattr(self.pack, "dir", vdir / "profiles" / self.pack.name))
         if not folder.is_dir():
-            folder = ROOT / "voices" / "profiles" / self.pack.name
+            folder = vdir / "profiles" / self.pack.name
+        if not folder.is_dir():
+            folder = vdir / self.pack.name
         if not folder.is_dir():
             return None
         cands: list[str] = []
@@ -12865,57 +12987,38 @@ class SpeechEngine:
                     "engine": "pack-intent",
                 }
 
-        # 4) 克隆音色合成"这句话本身"（整段一次合成，连贯不逐句）
-        if self.strict_clone and not self.clone.ready():
-            # 未启动克隆服务时：优先用本地录制的小狗原声台词包回应（绝不调系统 SAPI，严守 RT1）
-            if self.pack.name and clean and not self.clone.url:
-                smart_wav = self._pick_smart_pack_clip(clean)
-                if smart_wav is not None:
-                    played, seconds = self.pack.play_text(smart_wav)
-                    if played:
-                        return {
-                            "ok": True,
-                            "duration": seconds,
-                            "voice": f"pack:{self.pack.name}",
-                            "engine": "pack-fallback",
-                        }
-            # 严格模式且无可用语音包 → 明确报错 + 保持安静，绝不换系统音
-            return {
-                "ok": False, "silent": True, "duration": 0.0,
-                "voice": "clone", "engine": "clone", "reason": "clone_unavailable",
-                "message": self.clone_error or "克隆音色不可用（已禁止回退系统音）",
-            }
-
+        # 4) 第 2 层：F5-TTS 实时克隆渲染（任意新对话分句异步播报，支持随时 stop 打断）
         if clone_text and self.clone.ready() and self.clone_allows(clone_text):
             got = self.clone.speak(clone_text)
             if got.get("ok"):
                 log.info("播报引擎=clone model=%s voice=%s chars=%d",
                          self.clone.model, self.clone.voice, len(clone_text))
                 return got
-            log.warning("克隆合成失败：%s", got.get("message"))
-            if self.strict_clone:
-                return {
-                    "ok": False, "silent": True, "duration": 0.0,
-                    "voice": "clone", "engine": "clone", "reason": "clone_failed",
-                    "message": got.get("message") or "克隆合成失败（已禁止回退系统音）",
-                }
-            log.debug("克隆接口没成，继续往下走：%s", got.get("message"))
+            log.warning("克隆合成失败或超时，转入第 3 层永不哑巴兜底：%s", got.get("message"))
 
-        # 5) 系统中文嗓子：严格克隆模式下**永远不启用**（默认严格）。
-        #    只有显式设 VOICE_STRICT_CLONE=0 且未开全程克隆时，才可能走到这里。
-        allow_sapi = (self.sapi_enabled and not self.strict_clone
-                      and not (self.clone_always and self.clone.ready()))
-        if read_text and allow_sapi and self._sapi_speak(read_text):
-            log.warning("播报引擎=sapi（系统合成音）—— 严格克隆已关闭，且克隆不可用")
+        # 5) 第 3 层（永不哑巴兜底）：F5 未启动或超时时平滑回落本地轻 TTS（SAPI）> 小狗原声短句包
+        if read_text and self.sapi_enabled and self._sapi_speak(read_text):
+            log.info("播报引擎=sapi-fallback（F5 未就绪或超时平滑回落）")
             return {
                 "ok": True,
                 "duration": estimate_speech_seconds(read_text),
                 "voice": self._voice or "系统中文",
-                "engine": "sapi",
+                "engine": "sapi-fallback",
             }
+        if self.pack.name and clean:
+            smart_wav = self._pick_smart_pack_clip(clean)
+            if smart_wav is not None:
+                played, seconds = self.pack.play_text(smart_wav)
+                if played:
+                    return {
+                        "ok": True,
+                        "duration": seconds,
+                        "voice": f"pack:{self.pack.name}",
+                        "engine": "pack-fallback",
+                    }
 
-        # 6) 真的没有任何引擎：宁可安静，也不要放一段对不上的声音
-        log.debug("这句没有能念对的引擎，保持安静（%d 字）", len(clean))
+        # 6) 极端无可用音频设备时返回 silent（不抛异常）
+        log.debug("无可用发声引擎，保持安静（%d 字）", len(clean))
         return {
             "ok": True,
             "silent": True,
@@ -12955,7 +13058,15 @@ class SpeechEngine:
         return {"ok": True}
 
     def shutdown(self, timeout: float = 1.0) -> None:
-        """退出时让语音线程自己收尾，不然 pythonnet 在解释器关闭时会吐异常。"""
+        """退出时停止播报、回收 F5 子进程并让语音线程收尾，不留僵尸进程。"""
+        try:
+            self.stop()
+        except Exception:
+            pass
+        try:
+            stop_clone_service(timeout=max(0.5, float(timeout)))
+        except Exception:
+            pass
         thread = self._thread
         if thread is None:
             return

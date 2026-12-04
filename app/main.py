@@ -21,6 +21,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--report-date", help="指定报告日期 YYYY-MM-DD（补跑）")
     parser.add_argument("--verify", metavar="ZIP_OR_DIR", help="验收交付包（.zip 或含 .zip 的目录），只读流式")
     parser.add_argument("--profile", default="promise_style", help="验包模板名（默认 promise_style）")
+    parser.add_argument("--smoke-legacy", action="store_true", help="启动 v2.9 LocalServer 做只读 200 OK 烟测后立刻优雅退出")
     return parser
 
 
@@ -160,6 +161,62 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             conn.close()
         return worst
+
+    if args.smoke_legacy:
+        import http.client
+        import json
+        from urllib.parse import urlsplit
+        from app.pet_shell.legacy_host import LegacyV29Host
+
+        res = paths.resolve_data_dir_with_source(args.data_dir)
+        data_dir = paths.ensure_data_dir(res.path)
+        logger = logging_setup.setup_logging(data_dir)
+        host = LegacyV29Host(data_dir)
+        try:
+            base_url = host.start()
+            token = host.api_token
+            port = urlsplit(base_url).port or 0
+            checks = [
+                ("/", False),
+                ("/ui_fx.css", False),
+                ("/ui_fx.js", False),
+                ("/api/brain", True),
+                ("/api/models", True),
+                ("/api/voices", True),
+            ]
+            statuses: dict[str, int] = {}
+            bodies: dict[str, str] = {}
+            for route, need_tok in checks:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+                try:
+                    hdrs = {"X-Puppy-Token": token} if need_tok else {}
+                    conn.request("GET", route, headers=hdrs)
+                    resp = conn.getresponse()
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    statuses[route] = int(resp.status)
+                    bodies[route] = raw[:400]
+                finally:
+                    conn.close()
+            brain_obj = json.loads(bodies.get("/api/brain") or "{}")
+            voices_obj = json.loads(bodies.get("/api/voices") or "{}")
+            all_200 = all(code == 200 for code in statuses.values())
+            summary = {
+                "frozen": bool(getattr(sys, "frozen", False)),
+                "data_dir": str(data_dir),
+                "source": res.label,
+                "statuses": statuses,
+                "brain_ok": bool(brain_obj.get("ok")),
+                "brain_keywords": int(brain_obj.get("keywords") or 0),
+                "voices_active": voices_obj.get("active") or "",
+                "voices_count": len(voices_obj.get("voices") or []),
+                "all_200": all_200,
+            }
+            line = "[smoke-legacy] " + json.dumps(summary, ensure_ascii=False)
+            logger.info("%s", line)
+            print(line)
+            return 0 if (all_200 and summary["brain_ok"]) else 1
+        finally:
+            host.stop()
 
     # 无任何 CLI 参数时默认启动双窗 GUI（惰性加载，绝不影响无头 CLI 路径）
     from app.pet_shell.runtime import launch_gui

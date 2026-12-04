@@ -25,6 +25,7 @@ import math
 import os
 import random
 import re
+import sys
 import threading
 from pathlib import Path
 
@@ -37,12 +38,22 @@ _FAILED = ""
 
 
 def _default_path() -> Path:
-    """brain.json 的位置：frozen 时在 exe 旁边，开发时在源码目录。"""
-    if getattr(sys, "frozen", False):  # pragma: no cover
-        base = Path(sys.executable).resolve().parent
-    else:
-        base = Path(__file__).resolve().parent
-    return base / "brain.json"
+    """brain.json 的位置：优先同级源码/冻结 _internal/legacy_v29，其次 _MEIPASS，再其次 exe 同级。"""
+    here = Path(__file__).resolve().parent
+    cands: list[Path] = [here / "brain.json"]
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            cands.append(Path(meipass) / "legacy_v29" / "brain.json")
+            cands.append(Path(meipass) / "brain.json")
+        cands.append(Path(sys.executable).resolve().parent / "brain.json")
+    for p in cands:
+        try:
+            if p.is_file():
+                return p.resolve()
+        except OSError:
+            continue
+    return cands[0]
 
 
 def data_path(path: str | os.PathLike | None = None) -> Path:

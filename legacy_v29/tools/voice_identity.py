@@ -55,10 +55,21 @@ def _app_root() -> Path:
 
 
 ROOT = _app_root()
-VOICES = ROOT / "voices"
+_ENV_VOICES = (os.environ.get("PUPPY_VOICES_DIR") or "").strip()
+VOICES = Path(_ENV_VOICES).expanduser().resolve() if _ENV_VOICES else (ROOT / "voices")
 PROFILES = VOICES / "profiles"
 ACTIVE = VOICES / "active.json"
 ID_FILE = VOICES / "voice_id.json"
+
+
+def set_voices_dir(path: str | os.PathLike) -> Path:
+    """动态切换音色目录至外置 user_data/voices/（AG-6e）。"""
+    global VOICES, PROFILES, ACTIVE, ID_FILE
+    VOICES = Path(path).expanduser().resolve()
+    PROFILES = VOICES / "profiles"
+    ACTIVE = VOICES / "active.json"
+    ID_FILE = VOICES / "voice_id.json"
+    return VOICES
 
 
 def _default_owner() -> str:

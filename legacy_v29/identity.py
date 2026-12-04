@@ -39,14 +39,21 @@ def bind(config_file, persona_file) -> None:
 
 
 def _guess_persona_file() -> Path | None:
-    """没被 bind 时自己找 persona.json：脚本目录 / exe 目录。"""
-    try:
-        base = Path(sys.executable).resolve().parent \
-            if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
-    except OSError:
-        return None
-    p = base / "persona.json"
-    return p if p.is_file() else None
+    """没被 bind 时自己找 persona.json：优先模块同级（含 _internal/legacy_v29），再查 _MEIPASS 与 exe 目录。"""
+    cands: list[Path] = [Path(__file__).resolve().parent / "persona.json"]
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            cands.append(Path(meipass) / "legacy_v29" / "persona.json")
+            cands.append(Path(meipass) / "persona.json")
+        cands.append(Path(sys.executable).resolve().parent / "persona.json")
+    for p in cands:
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            continue
+    return None
 
 
 def _load() -> dict:

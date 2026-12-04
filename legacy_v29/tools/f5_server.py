@@ -28,6 +28,17 @@ from pathlib import Path
 TOOLS_DIR = Path(__file__).resolve().parent
 ROOT = TOOLS_DIR.parent
 sys.path.insert(0, str(TOOLS_DIR))
+_VOICES_DIR_OVERRIDE: Path | None = None
+
+
+def voices_root() -> Path:
+    """返回外置或内置 voices 根目录（优先 --voices-dir / PUPPY_VOICES_DIR，其次 ROOT/voices）。"""
+    if _VOICES_DIR_OVERRIDE is not None:
+        return _VOICES_DIR_OVERRIDE
+    env_v = (os.environ.get("PUPPY_VOICES_DIR") or "").strip()
+    if env_v:
+        return Path(env_v).expanduser().resolve()
+    return ROOT / "voices"
 
 
 def _load_env() -> None:
@@ -130,14 +141,15 @@ def active_profile() -> dict:
 
     这就是"持久化音源"的入口：换音色 = 改一个 id，服务不用重启、模型不用重载。
     """
+    vroot = voices_root()
     try:
-        data = json.loads((ROOT / "voices" / "active.json").read_text("utf-8"))
+        data = json.loads((vroot / "active.json").read_text("utf-8"))
         pid = str(data.get("id") or "")
     except (OSError, ValueError):
         pid = ""
     if not pid:
         return {}
-    pdir = ROOT / "voices" / "profiles" / pid
+    pdir = vroot / "profiles" / pid
     try:
         prof = json.loads((pdir / "profile.json").read_text("utf-8"))
     except (OSError, ValueError):
@@ -325,15 +337,28 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global _VOICES_DIR_OVERRIDE
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=9880)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--voices-dir", default="", help="外置音色根目录（如 user_data/voices）")
     args = ap.parse_args()
+
+    if args.voices_dir:
+        _VOICES_DIR_OVERRIDE = Path(args.voices_dir).expanduser().resolve()
+        os.environ["PUPPY_VOICES_DIR"] = str(_VOICES_DIR_OVERRIDE)
+        try:
+            import voice_identity
+            voice_identity.set_voices_dir(_VOICES_DIR_OVERRIDE)
+        except Exception:
+            pass
+    # 硬锁仅绑本机回环地址，防止暴露到局域网
+    bind_host = args.host if args.host in ("127.0.0.1", "localhost") else "127.0.0.1"
 
     _cpu_threads()
     _vram_cap()
-    srv = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"[f5-server] 监听 http://{args.host}:{args.port} (engine=f5-tts)", flush=True)
+    srv = ThreadingHTTPServer((bind_host, args.port), Handler)
+    print(f"[f5-server] 监听 http://{bind_host}:{args.port} (engine=f5-tts, voices={voices_root()})", flush=True)
     threading.Thread(target=_warmup, name="warmup", daemon=True).start()
     threading.Thread(target=_idle_watch, name="idle-watch", daemon=True).start()
     srv.serve_forever()

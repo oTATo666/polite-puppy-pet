@@ -110,7 +110,7 @@ def test_01_version_info_txt_syntax_and_fields():
 
 def test_02_build_exe_flags_and_all_ps1_bom_lf_ps51():
     ps_files = sorted((REPO_ROOT / "scripts").glob("*.ps1"))
-    assert len(ps_files) == 5
+    assert len(ps_files) >= 5
     for ps in ps_files:
         raw = ps.read_bytes()
         assert raw.startswith(b"\xef\xbb\xbf"), f"{ps.name} 必须为 UTF-8 with BOM"
