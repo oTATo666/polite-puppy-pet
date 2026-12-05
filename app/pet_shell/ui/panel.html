@@ -312,14 +312,37 @@
         <h3>实时与近期任务（只读）</h3>
         <div id="promise-tasks" class="muted">加载中…</div>
       </div>
-      <div class="card">
-        <h3>写操作预留区（AG-4b / AG-4c 阶段启用）</h3>
-        <div class="row">
-          <button class="btn" disabled title="AG-4a 仅只读感知，配对授权将于 AG-4b 阶段开放">设备配对（AG-4b 预留）</button>
-          <button class="btn" disabled title="AG-4a 仅只读感知，远程急停将于 AG-4b 阶段开放">紧急停止（AG-4b 预留）</button>
-          <button class="btn" disabled title="AG-4a 仅只读感知，跨端派单将于 AG-4c 阶段开放">快捷派单（AG-4c 预留）</button>
+      <div class="card" id="promise-write-card">
+        <div class="row" style="justify-content:space-between;">
+          <div>
+            <h3 style="margin-bottom:4px;">受控写操作与人工审批（AG-4b）</h3>
+            <div class="muted" id="promise-write-mode">当前为只读安全模式</div>
+          </div>
+          <span id="promise-write-badge" class="badge warn">已锁定</span>
         </div>
-        <div class="muted" style="margin-top:8px;">当前为 AG-4a 只读感知阶段，所有审批与写操作请前往诺言工作台处理。</div>
+        <div class="row" style="margin-top:10px; justify-content:space-between;">
+          <label class="row" style="cursor:pointer;">
+            <input type="checkbox" id="chk-promise-write-enabled" />
+            <span>允许受控写操作（默认关闭）</span>
+          </label>
+          <span class="muted" id="promise-write-status"></span>
+        </div>
+        <div id="promise-write-list" style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
+          <div class="muted">当前为只读安全模式，勾选上方开关后可对待确认项执行人工审批。</div>
+        </div>
+        <div id="promise-confirm-modal" style="display:none; margin-top:10px; padding:12px; border:1px solid #d97706; border-radius:10px; background:#fffbeb;">
+          <div style="font-weight:600; margin-bottom:6px;">人工二次确认</div>
+          <div id="promise-confirm-summary" class="muted" style="margin-bottom:8px;"></div>
+          <input id="promise-confirm-reason" type="text" maxlength="200" placeholder="可选：填写审批备注（自动脱敏，≤200字）" style="width:100%; box-sizing:border-box; padding:6px 8px; border:1px solid var(--line); border-radius:6px; margin-bottom:8px;" />
+          <div class="row" style="justify-content:flex-end;">
+            <button class="btn" id="btn-confirm-cancel" type="button">取消</button>
+            <button class="btn primary" id="btn-confirm-submit" type="button">再次确认并提交</button>
+          </div>
+        </div>
+        <details style="margin-top:10px;">
+          <summary class="muted" style="cursor:pointer;">审计日志与回滚记录（AG-4c 阶段启用）</summary>
+          <div class="muted" style="margin-top:6px;">当前仅开放 AG-4b 白名单人工二次确认（approve / reject）；审计回溯与回滚操作将于 AG-4c 阶段启用。</div>
+        </details>
       </div>
     </section>
 

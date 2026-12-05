@@ -175,12 +175,152 @@
     }
   }
 
+  let pendingModalItem = null;
+  let submittingWrite = false;
+
+  function setWriteFeedback(text, isErr) {
+    const statusEl = document.getElementById("promise-write-status");
+    if (!statusEl) return;
+    statusEl.textContent = String(text || "");
+    statusEl.style.color = isErr ? "#c62828" : "";
+  }
+
+  function closeConfirmModal() {
+    pendingModalItem = null;
+    const modal = document.getElementById("promise-confirm-modal");
+    const reasonInput = document.getElementById("promise-confirm-reason");
+    if (modal) modal.style.display = "none";
+    if (reasonInput) reasonInput.value = "";
+  }
+
+  function openApproveModal(card) {
+    pendingModalItem = card;
+    const modal = document.getElementById("promise-confirm-modal");
+    const summaryEl = document.getElementById("promise-confirm-summary");
+    const reasonInput = document.getElementById("promise-confirm-reason");
+    if (!modal || !summaryEl) return;
+    summaryEl.textContent =
+      "即将「确认放行」动作：" + (card.title || "待确认操作") +
+      (card.target ? (" · " + card.target) : "") +
+      "（confirm_id: " + (card.confirm_id || "") + "，风险等级: " + (card.risk_label || "R2") + "）";
+    if (reasonInput) reasonInput.value = "";
+    modal.style.display = "block";
+  }
+
+  async function doSubmitConfirmation(confirmId, decision, reason, triggerBtns) {
+    const api = getApi();
+    if (!api || !api.submit_promise_confirmation || submittingWrite) return;
+    submittingWrite = true;
+    (triggerBtns || []).forEach((b) => { if (b) b.disabled = true; });
+    setWriteFeedback("提交中…", false);
+    try {
+      const res = await api.submit_promise_confirmation(confirmId, decision, reason || "");
+      closeConfirmModal();
+      if (res && res.ok) {
+        setWriteFeedback(res.message || (decision === "approve" ? "已确认放行" : "已拒绝"), false);
+      } else {
+        setWriteFeedback((res && res.message) || "提交失败", true);
+      }
+      if (res && res.write_state) renderWriteState(res.write_state);
+    } catch (_e) {
+      setWriteFeedback("提交异常：Core 离线或接口不可用", true);
+    } finally {
+      submittingWrite = false;
+      (triggerBtns || []).forEach((b) => { if (b) b.disabled = false; });
+    }
+  }
+
+  function renderWriteState(ws) {
+    const chk = document.getElementById("chk-promise-write-enabled");
+    const badge = document.getElementById("promise-write-badge");
+    const modeEl = document.getElementById("promise-write-mode");
+    const listBox = document.getElementById("promise-write-list");
+    if (!chk || !badge || !modeEl || !listBox) return;
+
+    const unlocked = Boolean(ws && ws.promise_write_enabled);
+    chk.checked = unlocked;
+    badge.className = "badge " + (unlocked ? "ok" : "warn");
+    badge.textContent = unlocked ? "已解锁（二次确认）" : "已锁定";
+    modeEl.textContent = unlocked
+      ? ("已解锁受控写操作 ｜ 目标：" + ((ws && ws.base_url) || "http://127.0.0.1:7100") + ((ws && ws.online) ? "（在线）" : "（离线）"))
+      : "当前为只读安全模式";
+
+    if (!unlocked) closeConfirmModal();
+
+    listBox.replaceChildren();
+    const cards = (ws && Array.isArray(ws.pending_confirms)) ? ws.pending_confirms : [];
+    if (!cards.length) {
+      const row = makeEl("div", null, "row");
+      row.style.justifyContent = "space-between";
+      row.appendChild(
+        makeEl(
+          "div",
+          unlocked ? "暂无待确认任务卡片。" : "当前为只读安全模式，待确认审批操作已置灰锁定。",
+          "muted"
+        )
+      );
+      if (!unlocked) {
+        const lockBtn = makeEl("button", "确认放行（只读锁定）", "btn");
+        lockBtn.disabled = true;
+        row.appendChild(lockBtn);
+      }
+      listBox.appendChild(row);
+      return;
+    }
+
+    cards.forEach((c) => {
+      const cardEl = makeEl("div", null, "card");
+      cardEl.style.marginBottom = "0";
+      cardEl.style.padding = "10px 12px";
+
+      const head = makeEl("div", "[" + (c.risk_label || "R2") + "] " + (c.title || "待确认操作"));
+      head.style.fontWeight = "600";
+      cardEl.appendChild(head);
+
+      const metaLine = makeEl(
+        "div",
+        "confirm_id: " + (c.confirm_id || "") + (c.target ? (" ｜ 目标: " + c.target) : ""),
+        "muted"
+      );
+      metaLine.style.marginTop = "4px";
+      cardEl.appendChild(metaLine);
+
+      const btnRow = makeEl("div", null, "row");
+      btnRow.style.marginTop = "8px";
+
+      const btnApprove = makeEl("button", "确认放行", "btn primary");
+      const btnReject = makeEl("button", "拒绝", "btn");
+      btnApprove.disabled = !unlocked || submittingWrite;
+      btnReject.disabled = !unlocked || submittingWrite;
+
+      btnApprove.addEventListener("click", () => {
+        if (!unlocked || submittingWrite) return;
+        openApproveModal(c);
+      });
+      btnReject.addEventListener("click", async () => {
+        if (!unlocked || submittingWrite) return;
+        await doSubmitConfirmation(c.confirm_id || "", "reject", "", [btnApprove, btnReject]);
+      });
+
+      btnRow.appendChild(btnApprove);
+      btnRow.appendChild(btnReject);
+      cardEl.appendChild(btnRow);
+      listBox.appendChild(cardEl);
+    });
+  }
+
   async function loadPromiseTab() {
     const api = getApi();
     if (!api) return;
     try {
       const st = await api.promise_status();
       renderStatus(st);
+    } catch (_e) {}
+    try {
+      if (api.get_promise_write_state) {
+        const ws = await api.get_promise_write_state();
+        renderWriteState(ws);
+      }
     } catch (_e) {}
     try {
       if (api.hub_status) {
@@ -196,6 +336,9 @@
 
   function bindEvents() {
     const chk = document.getElementById("chk-promise-enabled");
+    const chkWrite = document.getElementById("chk-promise-write-enabled");
+    const btnConfirmCancel = document.getElementById("btn-confirm-cancel");
+    const btnConfirmSubmit = document.getElementById("btn-confirm-submit");
     const btnRefresh = document.getElementById("btn-promise-refresh");
     const btnOpenWeb = document.getElementById("btn-promise-open-web");
     const btnHubRefresh = document.getElementById("btn-hub-refresh");
@@ -207,6 +350,30 @@
         if (!api) return;
         const res = await api.promise_set_enabled(Boolean(e.target.checked));
         if (res && res.status) renderStatus(res.status);
+        if (api.get_promise_write_state) {
+          const ws = await api.get_promise_write_state();
+          renderWriteState(ws);
+        }
+      });
+    }
+    if (chkWrite) {
+      chkWrite.addEventListener("change", async (e) => {
+        const api = getApi();
+        if (!api || !api.set_promise_write_enabled) return;
+        const res = await api.set_promise_write_enabled(Boolean(e.target.checked));
+        if (res && res.state) renderWriteState(res.state);
+        if (res && res.message) setWriteFeedback(res.message, false);
+      });
+    }
+    if (btnConfirmCancel) {
+      btnConfirmCancel.addEventListener("click", () => closeConfirmModal());
+    }
+    if (btnConfirmSubmit) {
+      btnConfirmSubmit.addEventListener("click", async () => {
+        if (!pendingModalItem || submittingWrite) return;
+        const reasonInput = document.getElementById("promise-confirm-reason");
+        const reason = reasonInput ? String(reasonInput.value || "") : "";
+        await doSubmitConfirmation(pendingModalItem.confirm_id || "", "approve", reason, [btnConfirmSubmit, btnConfirmCancel]);
       });
     }
     if (btnRefresh) {
@@ -215,6 +382,10 @@
         if (!api) return;
         const res = await api.promise_refresh();
         if (res && res.status) renderStatus(res.status);
+        if (api.get_promise_write_state) {
+          const ws = await api.get_promise_write_state();
+          renderWriteState(ws);
+        }
       });
     }
     if (btnOpenWeb) {

@@ -50,6 +50,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "promise": {
         "enabled": False,
+        "promise_write_enabled": False,
         "base_url": "http://127.0.0.1:7100",
         "web_url": "https://37nbt48zmo8efo7jnqv.traesite.cn/",
         "trust_env": False,

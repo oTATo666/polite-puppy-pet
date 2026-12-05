@@ -30,6 +30,13 @@ from app.core import config, db, paths, resources
 from app.core.db import write_tx
 from app.pet_shell import geometry as geo
 from app.pet_shell.chat_engine import ChatEngine
+from app.pet_shell.promise_write import (
+    DEFAULT_CORE_URL as PROMISE_WRITE_DEFAULT_URL,
+    PromiseWriteController,
+    PromiseWriteHostError,
+    sanitize_write_text,
+    validate_loopback_core_url,
+)
 from app.pet_shell.shell import GuiProbe, PetShell
 from app.pet_shell.skin_validator import validate_skin_pack
 from app.pet_shell.voice_player import VoicePlayer
@@ -153,6 +160,8 @@ class PetBridge:
         self.audio = audio_player or MciSongPlayer(self.data_dir)
         # AG-4a：promise.enabled 默认 False，构造时不启线程不发网络请求
         self._promise_poller: PromisePoller | None = promise_poller
+        # AG-4b：受控写操作控制器（默认锁定 promise_write_enabled=False）
+        self._promise_write = PromiseWriteController()
         # AG-5：platform_hub.expose_status_api 默认 False，构造时不绑端口不启线程
         self._status_server: PuppyStatusServer | None = None
         self._last_hub_probe: dict[str, Any] | None = None
@@ -784,6 +793,97 @@ class PetBridge:
         opener = self._on_open_url or webbrowser.open
         opener(safe_url)
         return {"ok": True, "url": safe_url}
+
+    # ---------- AG-4b 诺言受控写操作与人工二次确认（默认锁定） ----------
+    def get_promise_write_state(self) -> dict[str, Any]:
+        """返回受控写操作解锁状态、回环连接状态与脱敏待确认项摘要。"""
+        self.cfg = self._load_cfg()
+        p_cfg = self.cfg.get("promise", {})
+        write_enabled = bool(p_cfg.get("promise_write_enabled", False))
+        base_url = str(p_cfg.get("base_url") or PROMISE_WRITE_DEFAULT_URL)
+        loopback_ok = True
+        loopback_error = ""
+        normalized_url = base_url
+        try:
+            _h, _p, normalized_url = validate_loopback_core_url(base_url)
+        except PromiseWriteHostError as exc:
+            loopback_ok = False
+            loopback_error = sanitize_write_text(str(exc))
+
+        read_status = self.promise_status()
+        snap = read_status.get("snapshot") if isinstance(read_status, dict) else None
+        raw_cards = (snap.get("pending_cards") or []) if isinstance(snap, dict) else []
+        pending_summary: list[dict[str, Any]] = []
+        for card in raw_cards[:20]:
+            if not isinstance(card, dict):
+                continue
+            pending_summary.append(
+                {
+                    "confirm_id": sanitize_write_text(card.get("confirm_id") or "", max_chars=64),
+                    "title": sanitize_write_text(card.get("action") or "待确认操作", max_chars=120),
+                    "target": sanitize_write_text(card.get("target_display") or "", max_chars=160),
+                    "risk_label": sanitize_write_text(card.get("risk_label") or "R2", max_chars=24),
+                    "expires_at": sanitize_write_text(card.get("expires_at") or "", max_chars=48),
+                    "status": sanitize_write_text(card.get("status") or "pending", max_chars=24),
+                }
+            )
+
+        return {
+            "ok": True,
+            "promise_write_enabled": write_enabled,
+            "mode_label": "已解锁受控写操作" if write_enabled else "当前为只读安全模式",
+            "loopback_ok": loopback_ok,
+            "loopback_error": loopback_error,
+            "base_url": normalized_url,
+            "online": bool(snap and snap.get("online")),
+            "state": str(read_status.get("state") or "disabled"),
+            "pending_count": len(pending_summary),
+            "pending_confirms": pending_summary,
+        }
+
+    def set_promise_write_enabled(self, enabled: bool) -> dict[str, Any]:
+        """显式切换受控写操作总开关并原子持久化至外置 user_data/config.json。"""
+        flag = bool(enabled)
+        self.cfg = self._load_cfg()
+        self.cfg.setdefault("promise", {})["promise_write_enabled"] = flag
+        config.save_config(self.cfg_path, self.cfg)
+        st = self.get_promise_write_state()
+        return {
+            "ok": True,
+            "promise_write_enabled": flag,
+            "message": "已解锁受控写操作（仍须人工二次确认）" if flag else "已锁定为只读安全模式",
+            "state": st,
+        }
+
+    def submit_promise_confirmation(
+        self,
+        confirm_id: str,
+        decision: str,
+        reason: str = "",
+        idempotency_key: str = "",
+    ) -> dict[str, Any]:
+        """受控白名单写操作：带开关校验、参数校验、脱敏与 5 秒防重复提交保护，转发至本机 Promise Core。"""
+        self.cfg = self._load_cfg()
+        p_cfg = self.cfg.get("promise", {})
+        write_enabled = bool(p_cfg.get("promise_write_enabled", False))
+        base_url = str(p_cfg.get("base_url") or PROMISE_WRITE_DEFAULT_URL)
+        try:
+            res = self._promise_write.submit_confirmation(
+                confirm_id=confirm_id,
+                decision=decision,
+                reason=reason,
+                idempotency_key=idempotency_key,
+                write_enabled=write_enabled,
+                base_url=base_url,
+            )
+        except Exception as exc:  # noqa: BLE001 - 绝不向 UI 抛出未捕获异常
+            res = {
+                "ok": False,
+                "code": "INTERNAL_ERROR",
+                "message": sanitize_write_text(f"提交审批异常：{type(exc).__name__}"),
+            }
+        res["write_state"] = self.get_promise_write_state()
+        return res
 
     # ---------- AG-5 多平台互联中枢（只读探测 + 可选 :7205 最小状态桥） ----------
     def _build_public_puppy_status(self) -> dict[str, Any]:

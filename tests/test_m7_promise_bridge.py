@@ -409,8 +409,8 @@ def test_T18_safety_frozen_sha_and_ag4bc_disabled_placeholders_and_toggle(tmp_pa
     assert digest == "f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa152e41"
 
     panel_html = (REPO_ROOT / "app" / "pet_shell" / "ui" / "panel.html").read_text(encoding="utf-8")
-    assert "AG-4b 预留" in panel_html and "AG-4c 预留" in panel_html
-    assert "disabled" in panel_html and "promise_tab.js" in panel_html
+    assert "受控写操作与人工审批（AG-4b）" in panel_html and "AG-4c 阶段启用" in panel_html
+    assert "chk-promise-write-enabled" in panel_html and "promise_tab.js" in panel_html
 
     # 勾选开启/关闭 promise.enabled 原子写回 config.json 并即时启停 poller
     data_dir = tmp_path / "ud"
