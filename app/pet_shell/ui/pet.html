@@ -107,6 +107,7 @@
 </div>
 
 <div id="ctx-menu">
+  <div class="menu-item" data-act="bark"><span>叫一声（快捷语音）</span><span>🔊</span></div>
   <div class="menu-item" data-act="open-chat"><span>打开工作台</span><span>💬</span></div>
   <div class="menu-item" data-act="open-panel"><span>今日与日报 / 诊断</span><span>↗</span></div>
   <div class="menu-item" data-act="dry-preview"><span>日报干跑预览</span><span>📝</span></div>
@@ -145,7 +146,23 @@
   let uiMenuOpen = false;
   let uiBubbleVisible = false;
   let uiDragging = false;
+  let downPos = null;
+  let draggedSinceDown = false;
   const dataUriCache = new Map();
+
+  function triggerPetBark(bucket, bubbleText) {
+    if (!isPaused) {
+      img.classList.remove("bouncing");
+      void img.offsetWidth;
+      img.classList.add("bouncing");
+    }
+    showBubble(bubbleText || QUIPS[quipIdx++ % QUIPS.length]);
+    try {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.pet_bark) {
+        window.pywebview.api.pet_bark(bucket || "click");
+      }
+    } catch (_e) {}
+  }
 
   const QUIPS = [
     "汪！把 .zip 交付包拖到我身上就能直接验包哦～",
@@ -299,12 +316,23 @@
   });
 
   stage.addEventListener("mousedown", (e) => {
-    if (e.button === 0) syncUiState({ dragging: true });
+    if (e.button === 0) {
+      downPos = { x: e.screenX, y: e.screenY };
+      draggedSinceDown = false;
+      syncUiState({ dragging: true });
+    }
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (downPos && Math.hypot(e.screenX - downPos.x, e.screenY - downPos.y) > 6) {
+      draggedSinceDown = true;
+    }
   });
   window.addEventListener("mouseup", () => {
+    downPos = null;
     if (uiDragging) syncUiState({ dragging: false });
   });
   window.addEventListener("blur", () => {
+    downPos = null;
     if (uiDragging) syncUiState({ dragging: false });
     hideMenu();
   });
@@ -312,12 +340,20 @@
   img.addEventListener("click", (e) => {
     if (e.button !== 0) return;
     hideMenu();
-    if (!isPaused) {
-      img.classList.remove("bouncing");
-      void img.offsetWidth;
-      img.classList.add("bouncing");
+    if (draggedSinceDown) {
+      draggedSinceDown = false;
+      return;
     }
-    showBubble(QUIPS[quipIdx++ % QUIPS.length]);
+    triggerPetBark("click");
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.code === "Space" || e.key === " " || e.key === "v" || e.key === "V") {
+      e.preventDefault();
+      hideMenu();
+      triggerPetBark("greet", "汪！我在这儿呢～");
+    }
   });
 
   img.addEventListener("dblclick", () => {
@@ -365,7 +401,9 @@
       showBubble("已切换形态：" + form);
       return;
     }
-    if (act === "open-chat") {
+    if (act === "bark") {
+      triggerPetBark("greet", "汪！主人叫我啦～");
+    } else if (act === "open-chat") {
       await window.pywebview.api.open_panel("chat");
     } else if (act === "open-panel") {
       await window.pywebview.api.open_panel("today");

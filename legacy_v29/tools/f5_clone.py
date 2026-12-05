@@ -18,6 +18,8 @@ import sys
 import time
 from pathlib import Path
 
+os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+
 # 把 f5_tts 包的 configs 目录路径交给 hydra/omegaconf
 import torch  # noqa: E402  (先 import，确保设备/线程环境就绪)
 
@@ -194,14 +196,24 @@ def _load_engine():
         vocab_file="",  # 用内置 vocab
         device=DEVICE,
     )
-    if (VOCOS_DIR / "config.yaml").is_file():
-        print(f"[f5] 加载声码器 vocos @ {VOCOS_DIR} ...", flush=True)
+    vocos_local: Path | None = VOCOS_DIR if (VOCOS_DIR / "config.yaml").is_file() else None
+    if vocos_local is None:
+        try:
+            from huggingface_hub import hf_hub_download
+            cfg_p = Path(hf_hub_download("charactr/vocos-mel-24khz", "config.yaml", local_files_only=True))
+            bin_p = Path(hf_hub_download("charactr/vocos-mel-24khz", "pytorch_model.bin", local_files_only=True))
+            if cfg_p.is_file() and bin_p.is_file():
+                vocos_local = cfg_p.parent
+        except Exception:
+            vocos_local = None
+    if vocos_local is not None:
+        print(f"[f5] 加载声码器 vocos（离线直载）@ {vocos_local} ...", flush=True)
         vocoder = load_vocoder(
             vocoder_name="vocos", is_local=True,
-            local_path=str(VOCOS_DIR), device=DEVICE,
+            local_path=str(vocos_local), device=DEVICE,
         )
     else:
-        print(f"[f5] 加载声码器 vocos（HF 本地缓存）@ {DEVICE} ...", flush=True)
+        print(f"[f5] 加载声码器 vocos（镜像下载）@ {DEVICE} ...", flush=True)
         vocoder = load_vocoder(
             vocoder_name="vocos", is_local=False, device=DEVICE,
         )

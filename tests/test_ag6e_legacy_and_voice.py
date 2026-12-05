@@ -188,6 +188,7 @@ def test_03_three_layer_voice_chain_and_f5_subprocess_cleanup(monkeypatch, tmp_p
 
             # 2) 第 2 层：F5-TTS 克隆在线 → clone 引擎渲染
             monkeypatch.setattr(speech.clone, "ready", lambda: True)
+            monkeypatch.setattr(speech.clone, "is_server_ready", lambda: True)
             monkeypatch.setattr(speech.clone, "speak", lambda t: {"ok": True, "engine": "clone", "voice": "小狗", "duration": 1.2})
             r2 = speech.speak("这是一句全新的任意对话内容测试")
             assert r2["ok"] is True and r2["engine"] == "clone"

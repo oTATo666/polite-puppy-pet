@@ -28,6 +28,7 @@ from pathlib import Path
 TOOLS_DIR = Path(__file__).resolve().parent
 ROOT = TOOLS_DIR.parent
 sys.path.insert(0, str(TOOLS_DIR))
+os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 _VOICES_DIR_OVERRIDE: Path | None = None
 
 
@@ -223,9 +224,9 @@ def do_synth(text: str, speed: float = 1.45, prof: dict | None = None) -> tuple[
     # <=14 字短块最多重试 1 次（总计 2 次尝试）；长句同样保持 2 次以内避免延迟翻倍
     seeds = [seed0, 42] if len(text) <= 14 else [seed0, 42]
     try:
-        nfe = int(os.environ.get("F5_NFE") or (12 if f5_clone.DEVICE == "cuda" else 8))
+        nfe = int(os.environ.get("F5_NFE") or "8")
     except ValueError:
-        nfe = 12
+        nfe = 8
 
     retries = 0
     _synth_stats["total"] += 1

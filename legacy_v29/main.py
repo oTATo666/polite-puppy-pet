@@ -11994,11 +11994,21 @@ def launch_clone_service(force: bool = False) -> bool:
         return False
     try:
         flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                 | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         child_env = dict(os.environ)
         child_env["PUPPY_VOICES_DIR"] = str(voices_dir())
         child_env.setdefault("F5_CACHE_DIR", str(voices_dir().parent / ".voice_cache"))
+        child_env.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+        child_env.setdefault("F5_NFE", "8")
+        # 若本机 HF 缓存中 F5TTS_v1_Base 与 vocos 均已齐全，优先离线直载（零联网延迟）
+        try:
+            hf_hub = Path.home() / ".cache" / "huggingface" / "hub"
+            has_f5 = any((hf_hub / "models--SWivid--F5-TTS" / "snapshots").rglob("model_1250000.safetensors"))
+            has_vocos = any((hf_hub / "models--charactr--vocos-mel-24khz" / "snapshots").rglob("pytorch_model.bin"))
+            if has_f5 and has_vocos:
+                child_env.setdefault("HF_HUB_OFFLINE", "1")
+        except OSError:
+            pass
         _CLONE_SERVER_PROC = subprocess.Popen(
             [
                 str(env_py),
@@ -12249,9 +12259,10 @@ class CloneTTS:
         self._hit_window: list[bool] = []
         self._fp_cache: tuple[str, float, str, str, str] = ("", 0.0, "", "", "")
         self._fingerprint_override: str | None = None
-        # V3 双目录：普通缓存（上限 600，LRU 淘汰）与台词库（永不淘汰）
-        self._cache_dir = exe_dir() / ".voice_cache" / "tts_cache"
-        self._bank_dir = exe_dir() / ".voice_cache" / "tts_bank"
+        # V3 双目录：普通缓存（上限 600，LRU 淘汰）与台词库（永不淘汰），优先放可写 data_dir
+        cache_base = data_dir() if (os.environ.get("POLITE_PUPPY_DATA") or "").strip() else exe_dir()
+        self._cache_dir = cache_base / ".voice_cache" / "tts_cache"
+        self._bank_dir = cache_base / ".voice_cache" / "tts_bank"
         try:
             self._cache_dir.mkdir(parents=True, exist_ok=True)
             self._bank_dir.mkdir(parents=True, exist_ok=True)
@@ -12272,12 +12283,12 @@ class CloneTTS:
 
     def _chunk_timeout(self) -> float:
         if not self._cold_started:
-            return 60.0
+            return 90.0
         try:
-            val = float(os.environ.get("VOICE_CHUNK_TIMEOUT_S") or "20")
-            return val if val > 0 else 20.0
+            val = float(os.environ.get("VOICE_CHUNK_TIMEOUT_S") or "65")
+            return val if val > 0 else 65.0
         except ValueError:
-            return 20.0
+            return 65.0
 
     def invalidate(self) -> None:
         with self._lock:
@@ -12297,6 +12308,33 @@ class CloneTTS:
     def ready(self) -> bool:
         return bool(self.url)
 
+    def is_server_ready(self) -> bool:
+        """实时检测本地 F5 服务是否已预热就绪（1.5s TTL 缓存，防未就绪时吞掉回退语音）。"""
+        if not self.url:
+            return False
+        now = time.monotonic()
+        cached_at, cached_val = getattr(self, "_srv_ready_cache", (0.0, False))
+        if (now - cached_at) < 1.5:
+            return bool(cached_val)
+        try:
+            host, port = _split_tts_url(self.url)
+        except ValueError:
+            return False
+        if host not in ("127.0.0.1", "localhost"):
+            self._srv_ready_cache = (now, True)
+            return True
+        ok = False
+        if _port_listening(host, port):
+            try:
+                base = self.url.split("/v1/")[0].split("/tts")[0]
+                with _loopback_opener().open(base + "/health", timeout=0.6) as resp:
+                    hd = json.loads(resp.read().decode("utf-8") or "{}")
+                ok = bool(hd.get("ready"))
+            except Exception:
+                ok = False
+        self._srv_ready_cache = (now, ok)
+        return ok
+
     def _voice_fingerprint(self) -> str:
         """当前音色档案短指纹：sha1(参考音频)[:12] + ref_text + seed。"""
         if self._fingerprint_override is not None:
@@ -12310,12 +12348,12 @@ class CloneTTS:
                 ref_path = cand
         if ref_path is None:
             try:
-                base = exe_dir()
-                active_file = base / "voices" / "active.json"
+                vroot = voices_dir()
+                active_file = vroot / "active.json"
                 if active_file.is_file():
                     pid = str(json.loads(active_file.read_text("utf-8")).get("id") or "").strip()
                     if pid:
-                        pdir = base / "voices" / "profiles" / pid
+                        pdir = vroot / "profiles" / pid
                         prof_file = pdir / "profile.json"
                         if prof_file.is_file():
                             prof = json.loads(prof_file.read_text("utf-8"))
@@ -13106,14 +13144,19 @@ class SpeechEngine:
                     "engine": "pack-intent",
                 }
 
-        # 4) 第 2 层：F5-TTS 实时克隆渲染（任意新对话分句异步播报，支持随时 stop 打断）
+        # 4) 第 2 层：F5-TTS 实时克隆渲染（服务已预热就绪时立即走克隆；预热中则先用真小狗原声短句兜底，绝不静默）
         if clone_text and self.clone.ready() and self.clone_allows(clone_text):
-            got = self.clone.speak(clone_text)
-            if got.get("ok"):
-                log.info("播报引擎=clone model=%s voice=%s chars=%d",
-                         self.clone.model, self.clone.voice, len(clone_text))
-                return got
-            log.warning("克隆合成未就绪或超时，转入真小狗原声短句包兜底：%s", got.get("message"))
+            if self.clone.is_server_ready():
+                got = self.clone.speak(clone_text)
+                if got.get("ok"):
+                    log.info("播报引擎=clone model=%s voice=%s chars=%d",
+                             self.clone.model, self.clone.voice, len(clone_text))
+                    return got
+                log.warning("克隆合成未就绪或超时，转入真小狗原声短句包兜底：%s", got.get("message"))
+            else:
+                # 后台确保 F5 已拉起预热，本句立即落到真小狗原声 wav 兜底（绝不哑巴）
+                threading.Thread(target=launch_clone_service, name="f5-lazy-launch", daemon=True).start()
+                log.info("F5 克隆服务预热中，本句先用真小狗原声短句包轻声回应")
 
         # 5) 第 3 层（真小狗原声兜底，默认绝不走 Windows SAPI 系统机械音）：
         #    F5 预热中或无 GPU 时，优先按情绪/语义从外置 profiles/小狗/ 播一条真小狗 wav。
