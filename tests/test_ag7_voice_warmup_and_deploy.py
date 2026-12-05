@@ -63,6 +63,7 @@ def _seed_voice_pack(data_dir: Path) -> Path:
 
 # 1. 短句归一化、高频台词库 0ms 命中、外置 LRU 缓存与未命中降级
 def test_01_phrase_normalization_high_freq_bank_lru_cache_and_degrade(monkeypatch, tmp_path):
+    monkeypatch.delenv("VOICE_TTS_URL", raising=False)
     assert normalize_phrase("  「好的」！！  ") == "好的"
     assert normalize_phrase("番茄钟到啦～～…") == "番茄钟到啦"
 
@@ -104,12 +105,15 @@ def test_01_phrase_normalization_high_freq_bank_lru_cache_and_degrade(monkeypatc
         assert saved is not None
     assert len(list(vp.lru_dir.glob("lru_*.wav"))) <= 10
 
-    # 无合成器时未命中平滑降级到真小狗原声（绝不抛错）
+    # 无 F5 时未命中必须调用 Windows 原生语音精确朗读，而不是播固定音效
+    native_calls: list[str] = []
+    monkeypatch.setattr(vp, "speak_system_exact", lambda text: (native_calls.append(text), True)[1])
     r_deg = vp.play_or_synthesize("完全陌生的一长段未缓存句子内容", synthesize_fn=None)
-    assert r_deg["ok"] is True and r_deg["played"] is True and r_deg["hit_kind"] == "degraded_click"
+    assert r_deg["ok"] is True and r_deg["played"] is True and r_deg["hit_kind"] == "system_speech"
+    assert native_calls == ["完全陌生的一长段未缓存句子内容"]
 
     m = vp.metrics()
-    assert m["bank_hits"] >= 6 and m["lru_hits"] >= 1 and m["degraded_hits"] >= 1
+    assert m["bank_hits"] >= 6 and m["lru_hits"] >= 1 and m["system_speech_hits"] >= 1
     assert 0.0 < m["cache_hit_rate"] <= 1.0
 
 

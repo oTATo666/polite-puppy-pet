@@ -64,6 +64,20 @@ function Ok($msg) { Write-Host ("[deploy] OK: {0}" -f $msg) -ForegroundColor Gre
 function Warn($msg) { Write-Host ("[deploy] WARN: {0}" -f $msg) -ForegroundColor Yellow }
 function Fail($msg) { Write-Host ("[deploy] FAIL: {0}" -f $msg) -ForegroundColor Red; exit 1 }
 
+function Get-Sha256Hex([string]$Path) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            return ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 function Test-IsProtectedDataPath([string]$Candidate, [string]$ProtectedDataDir) {
     if (-not $Candidate) { return $false }
     $leaf = (Split-Path -Leaf $Candidate).ToLowerInvariant()
@@ -228,7 +242,7 @@ $srcExe = Join-Path $SourceDir 'PolitePuppyNext.exe'
 if (-not (Test-Path -LiteralPath $srcExe)) {
     Fail "找不到新版构建产物：$srcExe"
 }
-$srcExeHash = (Get-FileHash -LiteralPath $srcExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$srcExeHash = Get-Sha256Hex $srcExe
 Log ("源 EXE SHA-256：{0}" -f $srcExeHash)
 
 if ($VerifyZip) {
@@ -267,7 +281,7 @@ if ($hasExistingProgram) {
         $archivedFiles = @(Get-ChildItem -LiteralPath $archiveDir -Recurse -File)
         foreach ($f in $archivedFiles) {
             $rel = $f.FullName.Substring($archiveDir.Length + 1).Replace('\', '/')
-            $fileHashes[$rel] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $fileHashes[$rel] = Get-Sha256Hex $f.FullName
         }
         $manifest = [ordered]@{
             schema_version  = 'ag7.archive.v1'
@@ -295,7 +309,7 @@ if ($DryRun) {
     }
     $dstExe = Join-Path $TargetDir 'PolitePuppyNext.exe'
     if (-not (Test-Path -LiteralPath $dstExe)) { Fail "部署后未找到目标 EXE：$dstExe" }
-    $dstExeHash = (Get-FileHash -LiteralPath $dstExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $dstExeHash = Get-Sha256Hex $dstExe
     if ($dstExeHash -ne $srcExeHash) {
         Fail ("目标 EXE SHA-256 校验不匹配！src={0} dst={1}" -f $srcExeHash, $dstExeHash)
     }

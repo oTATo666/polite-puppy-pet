@@ -28,17 +28,13 @@ _DEFAULT_LEVELS: dict[str, int] = {
     "open_url": 1,
     "volume": 1,
     "open_path": 1,
-    "clipboard_read": 2,
+    "clipboard_read": 1,
     "lock_screen": 2,
 }
 
-# 永远需要确认的工具（即使 confirm_level 设得更高也不自动放行）
+# 普通日常能力默认直通；只有高危能力永远需要确认。
 FORCE_CONFIRM: set[str] = {
-    "pc_clipboard_read",
     "pc_lock_screen",
-    "pc_open_url",
-    "pc_open_app",
-    "pc_open_path",
 }
 
 _VALID_VOLUME_ACTIONS = ("up", "down", "mute")

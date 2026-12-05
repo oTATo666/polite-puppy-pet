@@ -1323,13 +1323,24 @@ CONFIG_FILE = DATA_DIR / "settings.json"
 def set_external_data_dir(path: Path | str) -> Path:
     """AG-6e：将 v2.9 可写数据统一绑定到外置 user_data/v29_data/，不污染 repo/ 或 _internal/。"""
     global DATA_DIR, LOG_FILE, CONFIG_FILE, DIARY_FILE
+    global MEMORY_DIR, MEMORY_DB, DAYLOG_DIR, _V2_CFG_PATH
+    global _PROMISE_TOKEN_PATH, TOOL_CFG_FILE, TOOL_AUDIT_FILE
     root = Path(path).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     os.environ["POLITE_PUPPY_DATA"] = str(root)
     DATA_DIR = root
     LOG_FILE = root / "pet.log"
     CONFIG_FILE = root / "settings.json"
-    DIARY_FILE = data_dir() / "memory_diary.txt"
+    DIARY_FILE = root / "memory_diary.txt"
+    # 这些路径在模块内晚于本函数初始化；重绑时必须一起迁移，否则设置页和
+    # 测试会误读 %APPDATA% 中的正式配置，出现“改一份、读另一份”的状态漂移。
+    MEMORY_DIR = root / "记忆"
+    MEMORY_DB = MEMORY_DIR / "memory.db"
+    DAYLOG_DIR = root / "daylog"
+    _V2_CFG_PATH = root / "v2_config.json"
+    _PROMISE_TOKEN_PATH = root / "promise_pet_token.dat"
+    TOOL_CFG_FILE = root / "tools.json"
+    TOOL_AUDIT_FILE = root / "tools_audit.log"
     try:
         identity.bind(CONFIG_FILE, _agent_persona_path())
     except Exception:
@@ -3773,6 +3784,7 @@ def _v2_pc_feasibility() -> dict[str, Any]:
         _tool_cfg(),
         pc_killswitch=bool(v2c.get("pc_killswitch", False)),
         persistent_constraints=list(v2c.get("persistent_constraints") or []),
+        strict_safety_mode=bool(v2c.get("strict_safety_mode", False)),
     )
 
 
@@ -3977,11 +3989,31 @@ def _v2_role_token(role_id: str | None = None, *, tainted_source: bool = False):
         return None
     rid = str(role_id or _ui_prefs_get().get("skin") or "slugger").strip().lower()
     v2c = _v2_cfg_load()
+    tools_cfg = _tool_cfg()
+    runtime_tools: set[str] = set()
+    strict = bool(v2c.get("strict_safety_mode", False))
+    if not bool(v2c.get("pc_killswitch", False)):
+        for spec in TOOL_SPECS:
+            raw_name = str(spec.get("name") or "")
+            if strict and raw_name not in READ_ONLY_TOOL_NAMES:
+                continue
+            tier = str(spec.get("tier") or "")
+            if tier != "ordinary" and not tools_cfg.get("tool_switches", {}).get(raw_name, False):
+                continue
+            if raw_name in ("lock_screen",) and not tools_cfg.get("high_risk_switches", {}).get(raw_name, False):
+                continue
+            runtime_tools.add("pc_" + raw_name)
+        high_switches = tools_cfg.get("high_risk_switches", {})
+        if high_switches.get("file_delete_overwrite"):
+            runtime_tools.update({"fs_write", "fs_delete"})
+        if high_switches.get("external_write"):
+            runtime_tools.add("msg_send")
     return role_guard.issue_capability_token(
         rid,
         pc_killswitch=bool(v2c.get("pc_killswitch", False)),
         persistent_constraints=list(v2c.get("persistent_constraints") or []),
         tainted_source=bool(tainted_source),
+        explicit_high_tools=runtime_tools,
     )
 
 
@@ -4083,6 +4115,26 @@ def _v2_skills_list() -> dict[str, Any]:
         for pid, pl in rt.registry.plugins.items():
             plugins.append({"id": pid, "name": getattr(pl, "name", pid),
                             "version": getattr(pl, "version", "1.0.0")})
+    else:
+        # 设置页只看已安装清单，不为了刷新列表而阻塞启动完整 Agent。
+        seen_plugins: set[str] = set()
+        try:
+            plugin_dirs = puppy_agent_boot.plugin_dirs([_agent_user_plugin_dir()]) if puppy_agent_boot else []
+        except Exception:
+            plugin_dirs = []
+        for pdir in plugin_dirs:
+            try:
+                for py_file in sorted(Path(pdir).glob("*.py")):
+                    if py_file.name.startswith("_") or py_file.stem in ("base", "plugin"):
+                        continue
+                    pid = py_file.stem
+                    if pid in seen_plugins:
+                        continue
+                    seen_plugins.add(pid)
+                    plugins.append({"id": pid, "name": pid, "version": "installed"})
+            except OSError:
+                continue
+    v2c = _v2_cfg_load()
     return {
         "ok": True,
         "skills_dir": str(_agent_skills_dir()),
@@ -4091,7 +4143,8 @@ def _v2_skills_list() -> dict[str, Any]:
         "plugins": plugins,
         "planner_mode": str(load_config().get("agentPlanner") or "rule").lower(),
         "pc_enabled": bool(_tool_cfg().get("enabled", True)),
-        "pc_killswitch": bool(_v2_cfg_load().get("pc_killswitch", False)),
+        "pc_killswitch": bool(v2c.get("pc_killswitch", False)),
+        "strict_safety_mode": bool(v2c.get("strict_safety_mode", False)),
     }
 
 
@@ -4539,8 +4592,9 @@ _V2_CFG_DEFAULTS: dict[str, Any] = {
     "sleep_noise_filter": True,
     "sleep_maturation": False,
     "sleep_reconsolidation": False,
-    "persistent_constraints": ["删除前先问", "严禁外发"],
+    "persistent_constraints": [],
     "pc_killswitch": False,
+    "strict_safety_mode": False,
     "nogpu_voice_mode": "pack",
     "nogpu_power_save": False,
     "promise_bridge_enabled": False,
@@ -4613,10 +4667,12 @@ def _validate_promise_core_url(url: str) -> str:
 def _v2_cfg_load() -> dict[str, Any]:
     cfg = dict(_V2_CFG_DEFAULTS)
     cfg["persistent_constraints"] = list(_V2_CFG_DEFAULTS["persistent_constraints"])
+    has_new_permission_model = False
     try:
         if _V2_CFG_PATH.is_file():
             data = json.loads(_V2_CFG_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                has_new_permission_model = "strict_safety_mode" in data
                 for k in _V2_CFG_DEFAULTS:
                     if k in data:
                         if k == "persistent_constraints":
@@ -4635,6 +4691,18 @@ def _v2_cfg_load() -> dict[str, Any]:
                             cfg[k] = bool(data[k])
     except (OSError, ValueError):
         pass
+    # v2 权限模型迁移：默认自主放权；严格保护模式才是唯一会持久注入
+    # 「只读不改」的入口。旧版仅有该约束、没有新总开关时，自动迁到放权态。
+    cfg["strict_safety_mode"] = bool(cfg.get("strict_safety_mode", False))
+    constraints = [str(x).strip() for x in (cfg.get("persistent_constraints") or []) if str(x).strip()]
+    if cfg["strict_safety_mode"]:
+        if "只读不改" not in constraints:
+            constraints.append("只读不改")
+    else:
+        constraints = [c for c in constraints if c not in ("只读不改", "只起草不发送", "只看不改", "readonly")]
+        if not has_new_permission_model:
+            constraints = [c for c in constraints if c not in ("严禁外发", "禁止外发", "禁止联网", "不外发")]
+    cfg["persistent_constraints"] = constraints
     return cfg
 
 
@@ -4659,6 +4727,7 @@ def _v2_cfg_set(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {"ok": False, "message": "参数格式不对"}
     bridge_changed = False
+    safety_mode_changed: bool | None = None
     with _V2_LOCK:
         cfg = _v2_cfg_load()
         for k in _V2_CFG_DEFAULTS:
@@ -4681,8 +4750,25 @@ def _v2_cfg_set(payload: dict[str, Any]) -> dict[str, Any]:
                 val = bool(payload[k])
                 if k == "promise_bridge_enabled" and val != cfg.get(k):
                     bridge_changed = True
+                if k == "strict_safety_mode":
+                    safety_mode_changed = val
                 cfg[k] = val
+        if safety_mode_changed is not None:
+            constraints = [str(x).strip() for x in (cfg.get("persistent_constraints") or []) if str(x).strip()]
+            if safety_mode_changed:
+                if "只读不改" not in constraints:
+                    constraints.append("只读不改")
+                cfg["pc_killswitch"] = False
+            else:
+                constraints = [
+                    c for c in constraints
+                    if c not in ("只读不改", "只起草不发送", "只看不改", "readonly")
+                ]
+                cfg["pc_killswitch"] = False
+            cfg["persistent_constraints"] = constraints
         _v2_cfg_save(cfg)
+    if safety_mode_changed is not None:
+        _apply_safety_mode_to_tools(safety_mode_changed)
     if bridge_changed:
         _promise_bridge_sync_worker()
     return _v2_cfg_get()
@@ -5076,12 +5162,19 @@ def _v2_pc_killswitch(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 def _v2_nogpu_status() -> dict[str, Any]:
-    """检测当前无显卡（纯 CPU）补用环境状态（零联网、零副作用）。"""
+    """检测短句加速、F5 动态合成与 Windows 原生朗读的完整发声链。"""
     cfg = _v2_cfg_load()
-    prof_dir = ROOT / "voices" / "profiles" / "小狗"
+    prof_dir = voices_dir() / "profiles" / "小狗"
     wav_count = len(list(prof_dir.glob("*.wav"))) if prof_dir.is_dir() else 0
     clone_url = (os.environ.get("VOICE_TTS_URL") or "").strip()
     has_cloud_chat = bool(env_key())
+    app = _PET_APP
+    clone_ready = False
+    if app is not None and hasattr(app, "speech"):
+        try:
+            clone_ready = bool(app.speech.clone.is_server_ready())
+        except Exception:
+            clone_ready = False
     return {
         "ok": True,
         "voice_mode": cfg.get("nogpu_voice_mode", "pack"),
@@ -5089,9 +5182,18 @@ def _v2_nogpu_status() -> dict[str, Any]:
         "pack_ready": wav_count > 0,
         "pack_wavs": wav_count,
         "clone_configured": bool(clone_url),
+        "f5_ready": clone_ready,
+        "native_tts_available": sys.platform == "win32",
+        "native_tts_name": "Windows System.Speech（中文 Huihui / Yaoyao / Kangkang）",
         "cloud_chat_ready": has_cloud_chat,
-        "recommended": "pack" if wav_count > 0 else "cpu_read",
-        "tip": "未检测到本地克隆服务：已默认启用「小狗真实语音包」补用方案（0 显存）" if not clone_url else "已配置克隆服务地址",
+        "dynamic_tts_ready": bool(clone_url or sys.platform == "win32"),
+        "fallback_order": ["短句 / LRU 快取", "F5-TTS 动态合成", "Windows 原生语音", "可诊断错误"],
+        "recommended": "pack",
+        "tip": (
+            "F5 已配置且就绪；自由句将动态合成并写入 LRU"
+            if clone_ready
+            else "F5 未就绪时自动用 Windows 中文语音朗读当前原句，固定语音包只做短句加速"
+        ),
     }
 
 
@@ -5112,20 +5214,18 @@ def _v2_nogpu_apply(payload: dict[str, Any]) -> dict[str, Any]:
     app = _PET_APP
     if app is not None and hasattr(app, "speech"):
         sp = app.speech
+        sp.allow_sapi_fallback = True
+        sp.sapi_enabled = True
+        sp.strict_clone = False
+        sp.read_mode = "read"
         if mode == "cpu_read":
-            sp.strict_clone = False
-            sp.sapi_enabled = True
+            pass
         elif mode == "pack":
-            sp.strict_clone = True
-            sp.read_mode = "intent"
             if hasattr(sp, "pack") and not sp.pack.name:
                 sp.pack.set("小狗")
         elif mode == "cloud_tts":
-            sp.strict_clone = True
-            sp.read_mode = "read"
+            pass
         elif mode == "voicestudio":
-            sp.strict_clone = True
-            sp.read_mode = "read"
             if hasattr(sp, "pack") and not sp.pack.name:
                 sp.pack.set("小狗")
 
@@ -5137,7 +5237,12 @@ def _v2_nogpu_apply(payload: dict[str, Any]) -> dict[str, Any]:
             log.debug("切换省电外观忽略：%s", exc)
 
     st = _v2_nogpu_status()
-    labels = {"pack": "小狗真实语音包（0 显存）", "cloud_tts": "远程/云端语音接口", "cpu_read": "纯 CPU 逐字朗读兜底"}
+    labels = {
+        "pack": "短句快取 + 动态 F5 + Windows 原生保底",
+        "cloud_tts": "远程 F5 兼容接口 + Windows 原生保底",
+        "cpu_read": "短句快取 + Windows 原生动态朗读",
+        "voicestudio": "VoiceStudio 动态合成 + Windows 原生保底",
+    }
     st["message"] = "已切换至：" + labels.get(st["voice_mode"], st["voice_mode"]) + ("（已开省电模式）" if st["power_save"] else "")
     return st
 
@@ -6862,20 +6967,36 @@ class _Handler(BaseHTTPRequestHandler):
         if route == "/api/v2/nogpu/test_voice":
             st = _v2_nogpu_status()
             mode = st["voice_mode"]
-            sample = str(payload.get("text") or "好的收到啦，我在呢。")
+            sample = str(payload.get("text") or "好的收到啦，我在呢。").strip()[:300]
+            if not sample:
+                self._send_json(400, {"ok": False, "message": "请输入要测试的句子"})
+                return
             app = _PET_APP
             if app is not None and hasattr(app, "speech"):
-                res = app.speech.speak(sample, intent="chat", mode=("intent" if mode == "pack" else "read"))
+                res = app.speech.speak(sample, intent="chat", mode="read")
             else:
                 # 独立 HTTP 测试模式：直接实例化引擎验证（零崩溃）
                 eng = SpeechEngine()
-                if mode == "cpu_read":
-                    eng.strict_clone = False
-                    eng.sapi_enabled = True
+                eng.strict_clone = False
+                eng.sapi_enabled = True
+                eng.allow_sapi_fallback = True
                 if not eng.pack.name:
                     eng.pack.name = "小狗"
-                res = eng.speak(sample, intent="chat", mode=("intent" if mode == "pack" else "read"))
-            self._send_json(200, {"ok": bool(res.get("ok")), "mode": mode, "engine": res.get("engine", ""), "voice": res.get("voice", ""), "message": "已试播小狗声音（" + str(res.get("engine") or mode) + "）" if res.get("ok") else str(res.get("message") or "当前模式未配置语音服务")})
+                res = eng.speak(sample, intent="chat", mode="read")
+            engine = str(res.get("engine") or "")
+            ok = bool(res.get("ok"))
+            self._send_json(200, {
+                "ok": ok,
+                "mode": mode,
+                "engine": engine,
+                "voice": res.get("voice", ""),
+                "fallback": res.get("fallback", ""),
+                "message": (
+                    f"已按原句发声（{engine or mode}）"
+                    if ok
+                    else str(res.get("message") or "动态合成与系统语音均不可用")
+                ),
+            })
             return
         if route == "/api/v2/skills/toggle":
             self._send_json(200, _v2_skills_toggle(payload))
@@ -8250,20 +8371,52 @@ def read_day_log(day: str = "") -> dict[str, Any]:
 
 # ---------------------------------------------------------------------------
 # 电脑控制（工具总线）
-#   分级：0 只读 / 1 常规 / 2 敏感（需确认）/ 3 高危（默认关闭）
-#   原则：只做白名单里的具体动作，不开放"随便执行命令"的口子。
+#   普通日常：默认放权，直接执行；严格保护模式可一键全部锁回只读。
+#   高危能力：逐项关闭 + 执行前确认，不跟随普通总开关自动开启。
 # ---------------------------------------------------------------------------
 TOOL_CFG_FILE = DATA_DIR / "tools.json"
 TOOL_AUDIT_FILE = DATA_DIR / "tools_audit.log"
 TOOL_LEVEL_NAMES = {0: "只读", 1: "常规", 2: "敏感", 3: "高危"}
 
 TOOL_DEFAULT_CFG: dict[str, Any] = {
+    "permission_model_version": 2,
     "enabled": True,
     "levels": {"0": True, "1": True, "2": True, "3": False},
     "confirm_level": 2,
     "allow_apps": ["notepad.exe", "calc.exe", "mspaint.exe",
                    "explorer.exe", "msedge.exe"],
+    "tool_switches": {
+        "sys_info": True,
+        "screenshot": True,
+        "open_app": True,
+        "open_url": True,
+        "volume": True,
+        "open_path": True,
+        "clipboard_read": True,
+        "lock_screen": False,
+    },
+    "high_risk_switches": {
+        "lock_screen": False,
+        "file_delete_overwrite": False,
+        "terminal_commands": False,
+        "system_settings": False,
+        "external_write": False,
+    },
 }
+
+HIGH_RISK_CAPABILITIES: list[dict[str, Any]] = [
+    {"id": "lock_screen", "label": "锁屏", "tool": "lock_screen", "supported": True,
+     "desc": "立即锁定当前 Windows 会话"},
+    {"id": "file_delete_overwrite", "label": "删除 / 覆写本地文件", "tool": "",
+     "supported": True, "desc": "独立授权 Agent 文件写工具；执行前仍需确认"},
+    {"id": "terminal_commands", "label": "执行终端 / 系统命令", "tool": "",
+     "supported": False, "desc": "专门命令工具接入后生效，始终要求二次确认"},
+    {"id": "system_settings", "label": "修改系统关键设置", "tool": "",
+     "supported": False, "desc": "系统级修改不在普通能力中开放"},
+    {"id": "external_write", "label": "外部写操作", "tool": "",
+     "supported": True, "desc": "独立授权外部消息写通道；必须二次确认"},
+]
+READ_ONLY_TOOL_NAMES = frozenset({"sys_info", "clipboard_read"})
 
 TOOL_APPS: dict[str, str] = {
     "记事本": "notepad.exe", "notepad": "notepad.exe",
@@ -8274,21 +8427,22 @@ TOOL_APPS: dict[str, str] = {
 }
 
 TOOL_SPECS: list[dict[str, Any]] = [
-    {"name": "sys_info", "label": "看电脑状态", "level": 0,
+    {"name": "sys_info", "label": "看电脑状态", "level": 0, "tier": "ordinary", "readonly": True,
      "desc": "内存 / 磁盘 / 显卡占用，只读不改"},
-    {"name": "screenshot", "label": "截一张屏", "level": 1,
+    {"name": "screenshot", "label": "截一张屏", "level": 1, "tier": "ordinary",
      "desc": "存到 生成/截图/，不发到任何地方"},
-    {"name": "open_app", "label": "打开应用", "level": 1,
+    {"name": "open_app", "label": "打开应用", "level": 1, "tier": "ordinary",
      "desc": "只限白名单：记事本 / 计算器 / 画图 / 资源管理器 / 浏览器"},
-    {"name": "open_url", "label": "打开网页", "level": 1,
+    {"name": "open_url", "label": "打开网页", "level": 1, "tier": "ordinary",
      "desc": "只接受 http / https 链接，用默认浏览器打开"},
-    {"name": "volume", "label": "调音量", "level": 1,
+    {"name": "volume", "label": "调音量", "level": 1, "tier": "ordinary",
      "desc": "加 / 减 / 静音"},
-    {"name": "open_path", "label": "打开文件或文件夹", "level": 1,
+    {"name": "open_path", "label": "打开文件或文件夹", "level": 1, "tier": "ordinary",
      "desc": "只允许用户目录（桌面 / 文档 / 下载等）下的路径"},
-    {"name": "clipboard_read", "label": "读剪贴板", "level": 2,
-     "desc": "可能含隐私内容，每次都要你确认"},
-    {"name": "lock_screen", "label": "锁屏", "level": 2,
+    {"name": "clipboard_read", "label": "读剪贴板", "level": 1, "tier": "ordinary", "readonly": True,
+     "desc": "默认放权；审计只记录字数，不记录剪贴板正文"},
+    {"name": "lock_screen", "label": "锁屏", "level": 2, "tier": "high",
+     "capability": "lock_screen",
      "desc": "立即锁定当前会话，需要密码解锁"},
 ]
 
@@ -8301,6 +8455,20 @@ def _tool_cfg() -> dict[str, Any]:
     except (OSError, ValueError):
         return cfg
     if not isinstance(data, dict):
+        return cfg
+    # 旧版工具配置迁移到两级放权模型：普通能力统一开启，高危能力保持关闭。
+    if int(data.get("permission_model_version") or 0) < 2:
+        cfg["enabled"] = True
+        cfg["levels"] = {"0": True, "1": True, "2": True, "3": False}
+        cfg["tool_switches"] = {
+            "sys_info": True, "screenshot": True, "open_app": True,
+            "open_url": True, "volume": True, "open_path": True,
+            "clipboard_read": True, "lock_screen": False,
+        }
+        cfg["high_risk_switches"] = {k: False for k in cfg["high_risk_switches"]}
+        apps = data.get("allow_apps")
+        if isinstance(apps, list):
+            cfg["allow_apps"] = [str(a) for a in apps if str(a).strip()][:20]
         return cfg
     if isinstance(data.get("enabled"), bool):
         cfg["enabled"] = data["enabled"]
@@ -8316,6 +8484,18 @@ def _tool_cfg() -> dict[str, Any]:
     apps = data.get("allow_apps")
     if isinstance(apps, list):
         cfg["allow_apps"] = [str(a) for a in apps if str(a).strip()][:20]
+    switches = data.get("tool_switches")
+    if isinstance(switches, dict):
+        for k in cfg["tool_switches"]:
+            if isinstance(switches.get(k), bool):
+                cfg["tool_switches"][k] = switches[k]
+    high = data.get("high_risk_switches")
+    if isinstance(high, dict):
+        for k in cfg["high_risk_switches"]:
+            if isinstance(high.get(k), bool):
+                cfg["high_risk_switches"][k] = high[k]
+    # 锁屏是唯一已接入执行器的高危能力，两个兼容字段保持同源。
+    cfg["tool_switches"]["lock_screen"] = bool(cfg["high_risk_switches"]["lock_screen"])
     return cfg
 
 
@@ -8335,14 +8515,52 @@ def save_tool_config(payload: dict[str, Any]) -> dict[str, Any]:
             pass
     if isinstance(payload.get("allow_apps"), list):
         cfg["allow_apps"] = [str(a).strip().lower() for a in payload["allow_apps"] if str(a).strip()][:20]
+    cfg["permission_model_version"] = 2
+    if isinstance(payload.get("tool_switches"), dict):
+        for k in cfg["tool_switches"]:
+            if isinstance(payload["tool_switches"].get(k), bool):
+                cfg["tool_switches"][k] = payload["tool_switches"][k]
+    if isinstance(payload.get("high_risk_switches"), dict):
+        for k in cfg["high_risk_switches"]:
+            if isinstance(payload["high_risk_switches"].get(k), bool):
+                cfg["high_risk_switches"][k] = payload["high_risk_switches"][k]
+    cfg["tool_switches"]["lock_screen"] = bool(cfg["high_risk_switches"]["lock_screen"])
     try:
         TOOL_CFG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
     except OSError as exc:
         return {"ok": False, "message": f"保存失败：{exc}"}
     if json.dumps(cfg, ensure_ascii=False, sort_keys=True) != before:
-        _tool_audit("config", {"enabled": cfg["enabled"], "levels": cfg["levels"]}, 0, True,
+        _tool_audit("config", {
+            "enabled": cfg["enabled"],
+            "levels": cfg["levels"],
+            "tool_switches": cfg["tool_switches"],
+            "high_risk_switches": cfg["high_risk_switches"],
+        }, 0, True,
                     payload.get("reason") or "权限配置已更新", 0)
     return tool_state()
+
+
+def _apply_safety_mode_to_tools(strict: bool) -> dict[str, Any]:
+    """一键安全模式：严格时只留只读，关闭时恢复全部普通日常能力。"""
+    cfg = _tool_cfg()
+    if strict:
+        cfg["enabled"] = True
+        cfg["levels"] = {"0": True, "1": True, "2": False, "3": False}
+        cfg["tool_switches"] = {k: False for k in cfg["tool_switches"]}
+        for name in READ_ONLY_TOOL_NAMES:
+            cfg["tool_switches"][name] = True
+    else:
+        cfg["enabled"] = True
+        cfg["levels"] = {"0": True, "1": True, "2": True, "3": False}
+        cfg["tool_switches"] = {k: True for k in cfg["tool_switches"]}
+        cfg["tool_switches"]["lock_screen"] = bool(cfg["high_risk_switches"]["lock_screen"])
+    return save_tool_config({
+        "enabled": cfg["enabled"],
+        "levels": cfg["levels"],
+        "tool_switches": cfg["tool_switches"],
+        "high_risk_switches": cfg["high_risk_switches"],
+        "reason": "strict_safety_enabled" if strict else "daily_capabilities_released",
+    })
 
 
 def _tool_audit(tool: str, args: dict[str, Any], level: int, ok: bool,
@@ -8380,10 +8598,37 @@ def _tool_audit_tail(n: int = 20) -> list[dict[str, Any]]:
 
 def tool_state() -> dict[str, Any]:
     cfg = _tool_cfg()
+    strict = bool(_v2_cfg_load().get("strict_safety_mode", False))
+    tools = []
+    for sp in TOOL_SPECS:
+        item = dict(sp)
+        level = int(item.get("level", 1))
+        tier = str(item.get("tier") or ("high" if level >= 2 else "ordinary"))
+        switched = bool(cfg["tool_switches"].get(str(item["name"]), False))
+        strict_blocked = strict and str(item["name"]) not in READ_ONLY_TOOL_NAMES
+        item.update({
+            "enabled": bool(
+                cfg["enabled"]
+                and not strict_blocked
+                and (tier == "ordinary" or (cfg["levels"].get(str(level), False) and switched))
+            ),
+            "need_confirm": level >= int(cfg["confirm_level"]),
+        })
+        tools.append(item)
+    high_risk = []
+    for cap in HIGH_RISK_CAPABILITIES:
+        item = dict(cap)
+        item["enabled"] = bool(cfg["high_risk_switches"].get(str(cap["id"]), False))
+        high_risk.append(item)
     return {
         "ok": True, "enabled": cfg["enabled"], "levels": cfg["levels"],
         "confirm_level": cfg["confirm_level"], "level_names": TOOL_LEVEL_NAMES,
-        "allow_apps": cfg["allow_apps"], "tools": TOOL_SPECS,
+        "allow_apps": cfg["allow_apps"], "tools": tools,
+        "tool_switches": cfg["tool_switches"],
+        "high_risk_switches": cfg["high_risk_switches"],
+        "high_risk_capabilities": high_risk,
+        "strict_safety_mode": strict,
+        "risk_tiers": {"ordinary": "普通日常能力", "high": "高危风险能力"},
         "audit": _tool_audit_tail(20), "audit_file": str(TOOL_AUDIT_FILE),
         "config_file": str(TOOL_CFG_FILE),
     }
@@ -8409,11 +8654,13 @@ def tool_schema() -> dict[str, Any]:
     tools = []
     for spec in TOOL_SPECS:
         level = int(spec["level"])
+        switched = bool(cfg["tool_switches"].get(str(spec["name"]), False))
         tools.append({
             "name": spec["name"], "label": spec["label"], "level": level,
+            "tier": str(spec.get("tier") or ("high" if level >= 2 else "ordinary")),
             "risk": TOOL_RISK.get(level, "medium"),
             "desc": spec["desc"],
-            "enabled": bool(cfg["levels"].get(str(level), False)) and cfg["enabled"],
+            "enabled": bool(cfg["levels"].get(str(level), False)) and cfg["enabled"] and switched,
             "need_confirm": level >= int(cfg["confirm_level"]),
             "args": TOOL_ARGS_SCHEMA.get(spec["name"], {}),
         })
@@ -8531,20 +8778,49 @@ def _tool_open_path(args: dict[str, Any]) -> str:
 
 
 def _tool_clipboard_read(_args: dict[str, Any]) -> str:
+    import ctypes.wintypes as wintypes
+
     CF_UNICODETEXT = 13
-    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
-    user32.OpenClipboard(None)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalSize.restype = ctypes.c_size_t
+
+    opened = False
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.02)
+    if not opened:
+        raise RuntimeError("剪贴板正被其他程序占用，请稍后重试")
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
         if not handle:
             return "剪贴板是空的（或不是文本）"
+        size = int(kernel32.GlobalSize(handle))
+        if size <= 0 or size > 4 * 1024 * 1024:
+            return "剪贴板文本为空或超过 4 MB 安全上限"
         ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            raise RuntimeError("无法锁定剪贴板内容")
         try:
-            text = ctypes.c_wchar_p(ptr).value or ""
+            text = ctypes.wstring_at(ptr, max(1, size // ctypes.sizeof(ctypes.c_wchar))) or ""
         finally:
             kernel32.GlobalUnlock(handle)
     finally:
-        user32.CloseClipboard()
+        if opened:
+            user32.CloseClipboard()
     text = text.strip()
     if not text:
         return "剪贴板是空的"
@@ -8578,9 +8854,16 @@ def run_tool(name: str, args: dict[str, Any], confirm: bool = False,
         return {"ok": False, "message": "没有这个工具"}
     cfg = _tool_cfg()
     level = int(spec["level"])
+    if bool(_v2_cfg_load().get("strict_safety_mode", False)) and name not in READ_ONLY_TOOL_NAMES:
+        return {"ok": False, "level": level,
+                "message": "严格安全保护模式已开启（只读锁）：关闭后可恢复普通日常能力"}
     if not cfg["enabled"]:
         return {"ok": False, "level": level, "message": "电脑控制已关闭（设置 → 电脑控制）"}
-    if not cfg["levels"].get(str(level), False):
+    tier = str(spec.get("tier") or ("high" if level >= 2 else "ordinary"))
+    if tier != "ordinary" and not cfg["tool_switches"].get(name, False):
+        return {"ok": False, "level": level,
+                "message": f"「{spec['label']}」的独立开关未开启"}
+    if tier != "ordinary" and not cfg["levels"].get(str(level), False):
         return {"ok": False, "level": level,
                 "message": f"「{TOOL_LEVEL_NAMES[level]}」这一级已被你关掉"}
     if level >= int(cfg["confirm_level"]) and not confirm:
@@ -8599,6 +8882,12 @@ def run_tool(name: str, args: dict[str, Any], confirm: bool = False,
         detail, ok = str(exc), False
         log.warning("工具 %s 执行失败：%s", name, exc)
     ms = int((time.monotonic() - t0) * 1000)
+    extra: dict[str, Any] = {}
+    if ok and name == "screenshot":
+        m_shot = re.search(r"([^\s：:/\\]+\.png)", str(detail), re.I)
+        if m_shot:
+            extra["filename"] = m_shot.group(1)
+            extra["path"] = str(image_dir() / "截图" / m_shot.group(1))
     # R6-A：agent 来源审计带 [agent] 前缀；剪贴板审计不落正文隐私
     if source != "panel":
         if name == "clipboard_read" and ok:
@@ -8609,8 +8898,10 @@ def run_tool(name: str, args: dict[str, Any], confirm: bool = False,
     else:
         audit_detail = detail
     _tool_audit(name, args, level, ok, audit_detail, ms)
-    return {"ok": ok, "level": level, "level_name": TOOL_LEVEL_NAMES[level],
-            "message": detail if ok else f"没做成：{detail}", "ms": ms}
+    out = {"ok": ok, "level": level, "level_name": TOOL_LEVEL_NAMES[level],
+           "message": detail if ok else f"没做成：{detail}", "ms": ms}
+    out.update(extra)
+    return out
 
 
 def _pc_level(name: str) -> int:
@@ -8626,9 +8917,14 @@ def _pc_precheck(name: str, args: dict[str, Any]) -> str:
         return "没有这个工具"
     cfg = _tool_cfg()
     level = int(spec["level"])
+    if bool(_v2_cfg_load().get("strict_safety_mode", False)) and name not in READ_ONLY_TOOL_NAMES:
+        return "严格安全保护模式已开启（只读锁）"
     if not cfg["enabled"]:
         return "电脑控制已关闭（设置 → 电脑控制）"
-    if not cfg["levels"].get(str(level), False):
+    tier = str(spec.get("tier") or ("high" if level >= 2 else "ordinary"))
+    if tier != "ordinary" and not cfg["tool_switches"].get(name, False):
+        return f"「{spec['label']}」的独立开关未开启"
+    if tier != "ordinary" and not cfg["levels"].get(str(level), False):
         return f"「{TOOL_LEVEL_NAMES[level]}」这一级已被你关掉"
     a = args or {}
     if name == "volume":
@@ -12737,7 +13033,7 @@ class CloneTTS:
         return True
 
 class SpeechEngine:
-    """系统 SAPI 朗读，优先中文女声。
+    """0ms 快取 → F5-TTS 自由文本 → Windows System.Speech 精确保底。
 
     单独开一条线程：SAPI 的 COM 对象对线程敏感，创建和使用必须在同一条线程里。
     WebView2 里的 speechSynthesis 不保证有声音，所以默认走这边。
@@ -12765,9 +13061,12 @@ class SpeechEngine:
         self.read_mode = (os.environ.get("VOICE_READ_MODE") or "read").strip().lower()
         if self.read_mode not in ("read", "clone", "intent"):
             self.read_mode = "read"
-        # AG-6f 定稿：彻底停用 Windows SAPI 系统机械音（任何环境变量/场景下均严禁调用 SAPI）
-        self.allow_sapi_fallback = False
-        self.sapi_enabled = False
+        # 自由文本必须有可听见的保底。System.Speech 只负责在 F5 未启动、
+        # 繁忙或首音超时时朗读当前原句，不再用固定音效冒充任意回复。
+        self.allow_sapi_fallback = True
+        self.sapi_enabled = True
+        self.sapi_timeout_s = max(1.0, float(os.environ.get("VOICE_FALLBACK_TIMEOUT_S") or "2.4"))
+        self._sapi_ok = 0
         # 系统嗓子的音色贴近：Huihui 基频约 190Hz，参考录音约 242Hz，
         # 用 SSML 的 prosody 抬一点音高、稍快一点，听起来更像克隆音色。
         self._pitch = os.environ.get("VOICE_SAPI_PITCH", "+16")
@@ -12790,9 +13089,7 @@ class SpeechEngine:
             self.clone_chars = max(20, int(os.environ.get("VOICE_CLONE_SPEAK_CHARS", "110") or "110"))
         except ValueError:
             self.clone_chars = 110
-        # 严格克隆（默认开）：克隆不可用时宁可安静并明确报错，
-        # 绝不静默回落到系统合成音。想临时允许系统音就设 VOICE_STRICT_CLONE=0。
-        self.strict_clone = env_flag("VOICE_STRICT_CLONE", True)
+        self.strict_clone = env_flag("VOICE_STRICT_CLONE", False)
         self.clone_error = ""
         self.clone_info: dict[str, Any] = {}
 
@@ -12873,10 +13170,9 @@ class SpeechEngine:
         # 显式同意（前端首次弹窗 → POST /api/voice/consent 存入 settings）。
         if _voice_consent_required():
             return False
-        # 严格克隆（默认开）：克隆可用就一律走克隆。
-        # 以前这里的闸门是 clone_max>0，而 VOICE_CLONE_MAX_CHARS 默认 0，
-        # 于是克隆分支永远进不去、每句都掉到系统嗓子。
-        if self.strict_clone and self.clone.ready():
+        # 本机 F5 已配置时必须优先尝试动态合成当前原句；是否保留克隆音色
+        # 与是否能发声是两个问题，后者由 Windows 原生语音兜底。
+        if self.clone.ready():
             return n <= 120
         if self.clone_always:
             return n <= 120          # 单次播报已经收口到 ≤30 字，这里只防异常长文本
@@ -12897,8 +13193,8 @@ class SpeechEngine:
         # 校验克隆音色是否真的可用（地址 / 服务 / 音色身份证），结果写进日志
         info = self._verify_clone()
         if not info.get("ok"):
-            log.error("启动校验：克隆音色不可用 → %s（严格克隆=%s，已禁止回退系统音）",
-                      info.get("reason"), self.strict_clone)
+            log.info("启动校验：F5 暂不可用 → %s（自由句将使用 Windows 中文语音保底）",
+                     info.get("reason"))
         if self._error:
             log.warning("语音合成不可用：%s", self._error)
         else:
@@ -13144,77 +13440,116 @@ class SpeechEngine:
                     "engine": "pack-intent",
                 }
 
-        # 4) 第 2 层：F5-TTS 实时克隆渲染（服务已预热就绪时立即走克隆；预热中则先用真小狗原声短句兜底，绝不静默）
+        # 4) 第 2 层：F5-TTS 动态合成当前原句。
         if clone_text and self.clone.ready() and self.clone_allows(clone_text):
             if self.clone.is_server_ready():
+                self.clone.last_first_audio_ms = 0.0
                 got = self.clone.speak(clone_text)
                 if got.get("ok"):
                     log.info("播报引擎=clone model=%s voice=%s chars=%d",
                              self.clone.model, self.clone.voice, len(clone_text))
-                    return got
-                log.warning("克隆合成未就绪或超时，转入真小狗原声短句包兜底：%s", got.get("message"))
+                    expected_text = clean
+
+                    def _sapi_watchdog() -> None:
+                        deadline = time.monotonic() + self.sapi_timeout_s
+                        while time.monotonic() < deadline:
+                            if self.clone.last_first_audio_ms > 0:
+                                return
+                            if self._last_text != expected_text:
+                                return
+                            time.sleep(0.08)
+                        if self._last_text != expected_text or self.clone.last_first_audio_ms > 0:
+                            return
+                        # 首音逾时：取消这轮 F5 播放，立即朗读同一句原文。
+                        self.clone.invalidate()
+                        if self._sapi_speak(expected_text):
+                            log.info("F5 首音逾时，已无缝切换 Windows 原生中文语音")
+
+                    threading.Thread(
+                        target=_sapi_watchdog,
+                        name="sapi-fallback-watchdog",
+                        daemon=True,
+                    ).start()
+                    out = dict(got)
+                    out["fallback"] = "system_speech_on_timeout"
+                    out["fallback_timeout_s"] = self.sapi_timeout_s
+                    return out
+                log.warning("克隆合成提交失败，改用 Windows 原生语音：%s", got.get("message"))
             else:
-                # 后台确保 F5 已拉起预热，本句立即落到真小狗原声 wav 兜底（绝不哑巴）
+                # 后台继续预热 F5；当前句必须由系统语音精确读出，不能播固定包。
                 threading.Thread(target=launch_clone_service, name="f5-lazy-launch", daemon=True).start()
-                log.info("F5 克隆服务预热中，本句先用真小狗原声短句包轻声回应")
+                log.info("F5 正在预热；当前原句改由 Windows 原生中文语音朗读")
 
-        # 5) 第 3 层（真小狗原声兜底，默认绝不走 Windows SAPI 系统机械音）：
-        #    F5 预热中或无 GPU 时，优先按情绪/语义从外置 profiles/小狗/ 播一条真小狗 wav。
-        if self.pack.name and clean:
-            if intent:
-                played, seconds = self.pack.play(intent, "")
-                if played:
-                    return {
-                        "ok": True,
-                        "duration": seconds,
-                        "voice": f"pack:{self.pack.name}",
-                        "engine": "pack-fallback",
-                    }
-            smart_wav = self._pick_smart_pack_clip(clean)
-            if smart_wav is not None:
-                played, seconds = self.pack.play_text(smart_wav)
-                if played:
-                    return {
-                        "ok": True,
-                        "duration": seconds,
-                        "voice": f"pack:{self.pack.name}",
-                        "engine": "pack-fallback",
-                    }
-            # 若智能关键词未命中，按 manifest.json -> lines 情绪桶兜底一条真小狗短句
-            for bucket in ("greet", "click", "bye", "dizzy"):
-                played, seconds = self.pack.play(bucket, "")
-                if played:
-                    return {
-                        "ok": True,
-                        "duration": seconds,
-                        "voice": f"pack:{self.pack.name}",
-                        "engine": "pack-fallback",
-                    }
-            # 最终真小狗原声保底：chat.wav（全程 100% 真小狗音色，严禁调用 Windows SAPI）
-            chat_wav = voices_dir() / "profiles" / self.pack.name / "chat.wav"
-            if chat_wav.is_file():
-                played, seconds = self.pack.play_text(chat_wav)
-                if played:
-                    return {
-                        "ok": True,
-                        "duration": seconds,
-                        "voice": f"pack:{self.pack.name}",
-                        "engine": "pack-fallback",
-                    }
+        # 5) 第 3 层：Windows System.Speech / SAPI 中文语音精确朗读同一句。
+        if self._sapi_speak(clean):
+            return {
+                "ok": True,
+                "duration": estimate_speech_seconds(clean),
+                "voice": self._voice or "Windows 中文语音",
+                "engine": "sapi-fallback",
+                "async": True,
+            }
 
-        # 6) 极端无可用音频设备时返回 silent（不抛异常，绝不回落 Windows SAPI）
-        log.debug("无可用真小狗音频文件，保持安静（%d 字）", len(clean))
+        # 6) 系统语音也不可用时返回可诊断错误，不再播放与回复无关的固定音效。
+        log.warning("动态语音与 Windows 原生语音都不可用（%d 字）", len(clean))
         return {
-            "ok": True,
+            "ok": False,
             "silent": True,
             "duration": 0.0,
             "voice": "silent",
-            "reason": "no_content_matched_engine",
+            "engine": "unavailable",
+            "message": "动态合成与 Windows 中文语音均不可用，请检查 F5 或系统语音包",
         }
 
     def _sapi_speak(self, clean: str) -> bool:
-        """AG-6f 定稿：彻底停用 Windows SAPI 系统机械音，始终返回 False。"""
-        return False
+        """把当前原句交给 Windows System.Speech 精确朗读。"""
+        text = str(clean or "").replace("\x00", "").strip()
+        if not text or not self.sapi_enabled or not self.allow_sapi_fallback:
+            return False
+        self._ensure_thread()
+        if not self._ready.wait(4.0):
+            return self._sapi_speak_powershell(text)
+        if self._error:
+            return self._sapi_speak_powershell(text)
+        self._queue.put(("speak", text[:1200]))
+        self._sapi_ok += 1
+        return True
+
+    @staticmethod
+    def _sapi_speak_powershell(clean: str) -> bool:
+        """pythonnet 不可用时，用固定 PowerShell 脚本朗读环境变量中的原句。"""
+        if sys.platform != "win32":
+            return False
+        text = str(clean or "").replace("\x00", "").strip()
+        if not text:
+            return False
+        script = (
+            "$ErrorActionPreference='Stop';"
+            "Add-Type -AssemblyName System.Speech;"
+            "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+            "try{"
+            "$v=$s.GetInstalledVoices()|Where-Object{"
+            "$_.VoiceInfo.Culture.Name -like 'zh-*' -or "
+            "$_.VoiceInfo.Name -match 'Chinese|Huihui|Yaoyao|Kangkang'"
+            "}|Select-Object -First 1;"
+            "if($v){$s.SelectVoice($v.VoiceInfo.Name)};"
+            "$s.Rate=1;$s.Volume=85;$s.Speak($env:POLITE_PUPPY_SPEAK_TEXT)"
+            "}finally{$s.Dispose()}"
+        )
+        env = os.environ.copy()
+        env["POLITE_PUPPY_SPEAK_TEXT"] = text[:1200]
+        try:
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
+                env=env,
+                capture_output=True,
+                timeout=22,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                check=False,
+            )
+            return proc.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     def stop(self) -> dict[str, Any]:
         self.pack.stop()

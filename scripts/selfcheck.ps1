@@ -36,6 +36,19 @@ function Write-Line([string]$tag, [string]$text, [string]$color) {
 function Ok([string]$t)   { $script:pass++; Write-Line 'PASS' $t 'Green' }
 function Bad([string]$t)  { $script:fail++; Write-Line 'FAIL' $t 'Red' }
 function Warn([string]$t) { $script:warn++; Write-Line 'WARN' $t 'Yellow' }
+function Get-Sha256Hex([string]$Path) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            return ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
 
 # ---------- 0. 定位程序目录 ----------
 if (-not $RepoPath) {
@@ -124,7 +137,7 @@ try {
     # ---------- 6. 冻结文件 ----------
     $safety = Join-Path $RepoPath 'puppy_agent\core\safety.py'
     if (Test-Path $safety) {
-        $h = (Get-FileHash -LiteralPath $safety -Algorithm SHA256).Hash.ToLower()
+        $h = Get-Sha256Hex $safety
         if ($h -eq 'f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa152e41') {
             Ok 'safety.py 冻结哈希一致'
         } else { Bad "safety.py 哈希不符：$h（红线：禁止改动）" }

@@ -372,6 +372,10 @@
   .set-tab:hover { background: #f2f2f4; }
   .set-tab.on { background: #eef7f1; color: #1f7a4d; font-weight: 600; }
   .set-tab .ico { font-size: 14px; width: 18px; text-align: center; }
+  .set-tab:focus-visible, .safety-lock input:focus-visible, .voice-test-row input:focus-visible,
+  .voice-test-row button:focus-visible, .capability-card button:focus-visible, .risk-zone input:focus-visible {
+    outline: 3px solid #2f7d5a; outline-offset: 2px; }
+  .capability-card button:disabled { opacity: .48; cursor: not-allowed; }
   .set-hint { margin-top: auto; padding: 10px; font-size: 11px; color: #b0b0b6; line-height: 1.6; }
   .set-body { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 24px 30px; }
   .set-page { display: none; max-width: 760px; }
@@ -379,6 +383,32 @@
   .set-page > .mb-group { margin-bottom: 10px; }
   .set-page > .mb-group > summary { font-size: 13px; padding: 9px 12px; }
   .set-page > .mb-group > .mb-sec { padding: 0 12px; }
+  .set-page { max-width: 880px; }
+  .settings-hero { border: 1px solid #dfe8e2; border-radius: 14px; padding: 16px;
+    background: linear-gradient(145deg, #f8fcfa, #f2f7f4); margin: 0 0 12px; }
+  .settings-hero h3 { margin: 0 0 4px; font-size: 17px; color: #193b2c; }
+  .settings-hero p { margin: 0; color: #68766e; font-size: 12px; line-height: 1.6; }
+  .safety-lock { display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    margin-top: 13px; padding: 12px 14px; border-radius: 11px; background: #fff;
+    border: 1px solid #dce7e0; }
+  .safety-lock strong { display: block; color: #222; font-size: 14px; }
+  .safety-lock small { display: block; color: #7b8580; margin-top: 3px; font-size: 11px; }
+  .safety-lock input { width: 42px; height: 22px; accent-color: #2f7d5a; cursor: pointer; }
+  .settings-section-title { margin: 18px 0 8px; font-size: 14px; font-weight: 650; color: #222; }
+  .settings-section-title small { font-weight: 400; color: #89918d; margin-left: 6px; }
+  .capability-card { border: 1px solid #e7e7ea; background: #fff; border-radius: 10px;
+    padding: 9px 10px; margin-bottom: 7px; }
+  .capability-card .cap-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .capability-card .cap-desc { color: #89908c; font-size: 11px; margin-top: 3px; }
+  .risk-zone { margin-top: 18px; border: 1px solid #f0d7d2; border-radius: 12px;
+    background: #fffaf8; padding: 12px; }
+  .risk-zone .risk-title { color: #9b3f32; font-weight: 650; font-size: 13px; margin-bottom: 3px; }
+  .risk-zone .risk-note { color: #9b756d; font-size: 11px; margin-bottom: 9px; line-height: 1.5; }
+  .voice-test-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  .voice-test-row input { flex: 1 1 260px; min-width: 180px; height: 34px; padding: 0 10px;
+    border: 1px solid #d9dfdb; border-radius: 8px; font: inherit; font-size: 12px; }
+  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: #2f8b5c; margin-right: 5px; }
   /* 五个 pane 各自成页：内联 display:none 只是旧 tab 的初始态，这里统一放出来 */
   .set-page .pane { display: block !important; }
   .set-page .field input, .set-page .field textarea { font-size: 13px; }
@@ -979,18 +1009,6 @@
           <div class="mb-stk" id="mbStk"></div>
         </div>
         </details>
-<details class="mb-group" data-g="window">
-        <summary>窗口</summary>
-        <div class="mb-sec">
-          <div class="mb-label">聊天窗口大小（也可以直接拖边缘调）</div>
-          <div class="mb-modes" id="sizeBtns">
-            <button data-size="420,640">小</button>
-            <button data-size="560,900">标准</button>
-            <button data-size="680,1080">加大</button>
-            <button data-size="820,1280">超大</button>
-          </div>
-        </div>
-        </details>
 <details class="mb-group" data-g="daylog" open>
 <summary>当天日志</summary>
 <div class="mb-sec">
@@ -999,31 +1017,52 @@
   <div class="mb-row"><button class="mb-btn" id="daylogAdd">手动记一条</button></div>
 </div>
 </details>
-<details class="mb-group" data-g="pc">
-<summary>电脑控制</summary>
+<details class="mb-group" data-g="pc" open>
+<summary>安全与电脑能力</summary>
 <div class="mb-sec">
-  <div class="mb-label">总开关（关掉后它完全不能碰电脑）</div>
-  <div class="switch"><span>允许它操作电脑</span><input type="checkbox" id="pcOn"></div>
-  <div class="mb-label" style="margin-top:8px">分级权限（每一级都能单独关）</div>
-  <div class="pc-levels">
-    <label class="pc-lv"><input type="checkbox" data-lv="0" id="pcLv0"><span>只读</span><i>看状态</i></label>
-    <label class="pc-lv"><input type="checkbox" data-lv="1" id="pcLv1"><span>常规</span><i>开应用/截图</i></label>
-    <label class="pc-lv"><input type="checkbox" data-lv="2" id="pcLv2"><span>敏感</span><i>每次确认</i></label>
-    <label class="pc-lv"><input type="checkbox" data-lv="3" id="pcLv3"><span>高危</span><i>默认关</i></label>
+  <div class="settings-hero">
+    <h3>小狗能直接帮日常忙</h3>
+    <p>默认处于自主放权状态：普通日常能力无需逐项配置。只有你想临时冻结小狗时，才打开严格保护。</p>
+    <label class="safety-lock" for="v2StrictSafety">
+      <span><strong>严格安全保护模式（只读锁）</strong><small>开启后，所有写操作与电脑控制立即锁回只读</small></span>
+      <input type="checkbox" id="v2StrictSafety" aria-label="严格安全保护模式">
+    </label>
   </div>
-  <div class="mb-tip" id="pcTip">正在读取…</div>
+  <label class="switch" for="pcOn"><span>普通日常能力（一键开启）</span><input type="checkbox" id="pcOn" checked></label>
+  <div class="mb-tip" id="pcTip" role="status" aria-live="polite">正在读取真实权限状态…</div>
 </div>
 <div class="mb-sec">
-  <div class="mb-label">它能做什么（需要参数的填在下面再点执行）</div>
-  <input class="mb-model" id="pcArg" placeholder="参数：应用名 / 网址 / 路径（只在需要时填）">
-  <div class="pc-tools" id="pcTools" style="margin-top:6px"></div>
+  <div class="settings-section-title">普通日常能力<small>默认全开，直接执行</small></div>
+  <div id="pcTools" class="pc-tools">
+    <div class="capability-card"><div class="cap-hd"><span class="nm"><span class="status-dot"></span>看电脑状态</span><button data-run="sys_info" data-level="0">执行</button></div><div class="cap-desc">内存 / 磁盘 / 显卡占用，只读不改</div></div>
+    <div class="capability-card"><div class="cap-hd"><span class="nm"><span class="status-dot"></span>截一张屏</span><button data-run="screenshot" data-level="1">执行</button></div><div class="cap-desc">保存到本机截图目录，不上传</div></div>
+    <div class="capability-card"><div class="cap-hd"><span class="nm"><span class="status-dot"></span>打开应用</span><button data-run="open_app" data-level="1">执行</button></div><div class="cap-desc">只限本机白名单应用</div></div>
+    <div class="capability-card"><div class="cap-hd"><span class="nm"><span class="status-dot"></span>打开网页</span><button data-run="open_url" data-level="1">执行</button></div><div class="cap-desc">只接受 http / https 链接</div></div>
+    <div class="capability-card"><div class="cap-hd"><span class="nm"><span class="status-dot"></span>调音量</span><button data-run="volume" data-level="1">执行</button></div><div class="cap-desc">调大、调小或静音</div></div>
+    <div class="capability-card"><div class="cap-hd"><span class="nm"><span class="status-dot"></span>打开文件或文件夹</span><button data-run="open_path" data-level="1">执行</button></div><div class="cap-desc">只允许用户目录下的路径</div></div>
+    <div class="capability-card"><div class="cap-hd"><span class="nm"><span class="status-dot"></span>读剪贴板</span><button data-run="clipboard_read" data-level="1">执行</button></div><div class="cap-desc">默认放权；审计不记录正文</div></div>
+  </div>
+  <input class="mb-model" id="pcArg" style="margin-top:8px" placeholder="可选参数：应用名 / 网址 / 路径">
+</div>
+<div class="mb-sec">
+  <div class="risk-zone">
+    <div class="risk-title">高危风险区</div>
+    <div class="risk-note">以下能力不会随普通开关自动开启；每一项独立授权，执行前仍会再次确认。</div>
+    <div id="pcHighRisk" class="pc-tools">
+      <div class="capability-card"><div class="cap-hd"><label style="display:flex;align-items:center;gap:7px"><input type="checkbox" class="pc-risk-switch" data-risk="lock_screen">锁屏</label><button data-run="lock_screen" data-level="2" disabled>试跑</button></div><div class="cap-desc">立即锁定当前 Windows 会话</div></div>
+      <div class="capability-card"><div class="cap-hd"><label style="display:flex;align-items:center;gap:7px"><input type="checkbox" class="pc-risk-switch" data-risk="file_delete_overwrite">删除 / 覆写本地文件</label><span class="mb-badge">受保护</span></div><div class="cap-desc">独立授权 Agent 文件写工具；执行前仍需确认</div></div>
+      <div class="capability-card"><div class="cap-hd"><label style="display:flex;align-items:center;gap:7px"><input type="checkbox" class="pc-risk-switch" data-risk="terminal_commands">执行终端 / 系统命令</label><span class="mb-badge">受保护</span></div><div class="cap-desc">专门命令工具接入后生效，始终要求二次确认</div></div>
+      <div class="capability-card"><div class="cap-hd"><label style="display:flex;align-items:center;gap:7px"><input type="checkbox" class="pc-risk-switch" data-risk="system_settings">修改系统关键设置</label><span class="mb-badge">受保护</span></div><div class="cap-desc">系统级修改不在普通能力中开放</div></div>
+      <div class="capability-card"><div class="cap-hd"><label style="display:flex;align-items:center;gap:7px"><input type="checkbox" class="pc-risk-switch" data-risk="external_write">外部写操作</label><span class="mb-badge">受保护</span></div><div class="cap-desc">独立授权外部消息写通道；必须二次确认</div></div>
+    </div>
+  </div>
 </div>
 <div class="mb-sec">
   <div class="mb-label">最近操作记录 <a href="javascript:;" class="mb-more" id="pcAuditMore">刷新</a></div>
   <div class="pc-audit" id="pcAudit"><span class="none">还没执行过。</span></div>
   <div class="mb-row">
     <button class="mb-btn" id="pcClear">清空记录</button>
-    <button class="mb-btn danger" id="pcStop">紧急停止</button>
+    <button class="mb-btn danger" id="pcStop">一键开启严格保护</button>
   </div>
 </div>
 </details>
@@ -3679,32 +3718,53 @@
     return fetch("/api/tools?t=" + Date.now(), { cache: "no-store" })
       .then(function (r) { return r.json(); })
       .then(function (j) { pcState = j; renderTools(); return j; })
-      .catch(function () { return null; });
+      .catch(function () {
+        if ($("pcTip")) {
+          $("pcTip").textContent = "电脑能力状态读取失败：主开关仍按上次配置，请刷新重试。";
+          $("pcTip").className = "mb-tip bad";
+        }
+        return null;
+      });
   }
   function renderTools() {
     if (!pcState) return;
     var on = $("pcOn");
     if (on) on.checked = !!pcState.enabled;
-    var lv = pcState.levels || {};
-    for (var i = 0; i < 4; i++) {
-      var el = $("pcLv" + i);
-      if (el) el.checked = !!lv[String(i)];
-    }
+    if ($("v2StrictSafety")) $("v2StrictSafety").checked = !!pcState.strict_safety_mode;
     var tip = $("pcTip");
     if (tip) {
-      tip.textContent = pcState.enabled
-        ? "已开启：只读 / 常规直接做，敏感操作每次都要你确认。"
-        : "已关闭：它完全不能碰电脑。";
-      tip.className = "mb-tip " + (pcState.enabled ? "ok" : "bad");
+      tip.textContent = pcState.strict_safety_mode
+        ? "严格保护中：所有普通与高危电脑动作已锁回只读。"
+        : (pcState.enabled
+          ? "自主放权：普通日常能力已全开；高危能力保持独立关闭。"
+          : "普通能力已关闭；可重新开启或选择严格保护。");
+      tip.className = "mb-tip " + (!pcState.strict_safety_mode && pcState.enabled ? "ok" : "bad");
     }
     var box = $("pcTools");
     if (box) {
-      box.innerHTML = (pcState.tools || []).map(function (t) {
-        var nm = (pcState.level_names || {})[t.level] || "";
-        return '<div class="pc-tool"><span class="nm">' + esc(t.label) + '</span>' +
-          '<span class="lv l' + t.level + '">' + esc(nm) + '</span>' +
-          '<span class="desc">' + esc(t.desc) + '</span>' +
-          '<button data-run="' + esc(t.name) + '" data-level="' + t.level + '">执行</button></div>';
+      box.innerHTML = (pcState.tools || []).filter(function (t) {
+        return (t.tier || "ordinary") === "ordinary";
+      }).map(function (t) {
+        return '<div class="capability-card"><div class="cap-hd"><span class="nm">' +
+          '<span class="status-dot" style="background:' + (t.enabled ? '#2f8b5c' : '#b6b6bb') + '"></span>' +
+          esc(t.label) + '</span><button data-run="' + esc(t.name) + '" data-level="' + t.level + '"' +
+          (t.enabled ? '' : ' disabled') + '>' + (t.enabled ? '执行' : '不可用') + '</button></div>' +
+          '<div class="cap-desc">' + esc(t.desc) + '</div></div>';
+      }).join("");
+    }
+    var highBox = $("pcHighRisk");
+    if (highBox) {
+      var toolByName = {};
+      (pcState.tools || []).forEach(function (t) { toolByName[t.name] = t; });
+      highBox.innerHTML = (pcState.high_risk_capabilities || []).map(function (r) {
+        var t = r.tool ? toolByName[r.tool] : null;
+        var checked = !!r.enabled;
+        return '<div class="capability-card"><div class="cap-hd"><label style="display:flex;align-items:center;gap:7px;font-weight:500">' +
+          '<input type="checkbox" class="pc-risk-switch" data-risk="' + esc(r.id) + '"' + (checked ? ' checked' : '') + '>' +
+          esc(r.label) + '</label>' +
+          (t && r.supported ? '<button data-run="' + esc(t.name) + '" data-level="' + t.level + '"' +
+            (t.enabled ? '' : ' disabled') + '>试跑</button>' : '<span class="mb-badge">受保护</span>') +
+          '</div><div class="cap-desc">' + esc(r.desc) + '</div></div>';
       }).join("");
     }
     var ab = $("pcAudit");
@@ -3739,6 +3799,11 @@
     if (!pcState.enabled) { toast("先在 设置 → 电脑控制 里打开总开关"); return; }
     var level = 0;
     (pcState.tools || []).forEach(function (t) { if (t.name === tool) level = t.level; });
+    var spec = (pcState.tools || []).filter(function (t) { return t.name === tool; })[0];
+    if (spec && spec.enabled === false) {
+      toast(pcState.strict_safety_mode ? "严格保护中：先关闭只读锁" : "这个能力的独立开关还没开");
+      return;
+    }
     var need = level >= (pcState.confirm_level == null ? 2 : pcState.confirm_level);
     if (need && !confirm) {
       // 敏感动作：按钮变“确认？”，5 秒内再点一次才执行（避免误触）
@@ -3788,19 +3853,14 @@
       saveToolCfg({ enabled: this.checked });
       toast(this.checked ? "电脑控制：开" : "电脑控制：关");
     });
-    for (var i = 0; i < 4; i++) {
-      (function (n) {
-        var el = $("pcLv" + n);
-        if (el) el.addEventListener("change", function () {
-          var levels = {};
-          for (var k = 0; k < 4; k++) {
-            var x = $("pcLv" + k);
-            levels[String(k)] = !!(x && x.checked);
-          }
-          saveToolCfg({ levels: levels });
-        });
-      })(i);
-    }
+    var strict = $("v2StrictSafety");
+    if (strict) strict.addEventListener("change", function () {
+      var enabled = !!strict.checked;
+      _v2SaveCfg({ strict_safety_mode: enabled }, enabled ? "严格安全保护已开启" : "已恢复自主放权").then(function (res) {
+        if (res && res.ok) loadTools();
+        toast(enabled ? "严格保护：全部写操作与电脑控制已锁回只读" : "自主放权：普通日常能力已全部开启");
+      });
+    });
     var box = $("pcTools");
     if (box) box.addEventListener("click", function (e) {
       var b = e.target.closest("[data-run]");
@@ -3811,9 +3871,29 @@
       if (tool === "open_app") args.app = val || "记事本";
       if (tool === "open_url") args.url = val || "https://www.bing.com";
       if (tool === "volume") args.action = /down|小|减/i.test(val) ? "down" : (/mute|静音/i.test(val) ? "mute" : "up");
-      if (tool === "open_path") args.path = val || "C:\\";
+      if (tool === "open_path") {
+        if (!val) { toast("先填写要打开的文件或文件夹"); return; }
+        args.path = val;
+      }
       pcRun(tool, args, false, b);
     });
+    var riskBox = $("pcHighRisk");
+    if (riskBox) {
+      riskBox.addEventListener("change", function (e) {
+        var t = e.target;
+        if (!t || !t.classList || !t.classList.contains("pc-risk-switch")) return;
+        var id = t.getAttribute("data-risk") || "";
+        var patch = {};
+        patch[id] = !!t.checked;
+        saveToolCfg({ high_risk_switches: patch, reason: "high_risk_" + id });
+        toast(t.checked ? "已单独授权高危能力；执行前仍会确认" : "高危能力已关闭");
+      });
+      riskBox.addEventListener("click", function (e) {
+        var b = e.target.closest("[data-run]");
+        if (!b) return;
+        pcRun(b.getAttribute("data-run"), {}, false, b);
+      });
+    }
     var more = $("pcAuditMore");
     if (more) more.addEventListener("click", function () { loadTools(); });
     var clr = $("pcClear");
@@ -3823,8 +3903,9 @@
     });
     var stop = $("pcStop");
     if (stop) stop.addEventListener("click", function () {
-      saveToolCfg({ enabled: false, reason: "emergency" });
-      toast("已紧急停止：电脑控制关闭");
+      _v2SaveCfg({ strict_safety_mode: true }, "严格安全保护已开启").then(function () {
+        loadTools(); toast("严格安全保护已开启：所有电脑控制锁回只读");
+      });
     });
   })();
   // 每完成一轮对话就攒着；攒够 3 轮且距上次 90 秒，就让模型提炼 1~2 条关键事项
@@ -5052,7 +5133,7 @@
   $("mbStkMore").addEventListener("click", function () {
     // 聊天窗里点「管理」→ 直接开独立设置窗（表情页）；设置窗里就在本页切到表情
     if (!PANEL_ONLY) { popOut("setting"); return; }
-    var tab = document.querySelector('.set-tab[data-page="sticker"]');
+    var tab = document.querySelector('.set-tab[data-page="character"]');
     if (tab) tab.click();
   });
   $("mbTestVoice").addEventListener("click", testVoice);
@@ -5497,7 +5578,7 @@
     agLoadAssistant();
     agLoadState();
     // 配置改动：radio / number / checkbox 统一存后端（不写 localStorage 的 state）
-    var agCfg = document.querySelector(".set-page[data-page='agent']");
+    var agCfg = document.querySelector(".set-page[data-page='advanced']");
     if (agCfg) agCfg.addEventListener("change", function (e) {
       var t = e.target;
       if (t && (t.name === "agMode" || t.id === "agDailyLimit" ||
@@ -6932,7 +7013,7 @@
   // 只读 version / tools / audit_lines 这几个小字段，不拉整份 describe。
   // Agent 页当前是否可见（可见才值得为它重绘，否则纯属浪费）
   function agPageVisible() {
-    var p = document.querySelector('.set-page[data-page="agent"]');
+    var p = document.querySelector('.set-page[data-page="advanced"]');
     return !!(p && p.classList.contains("on"));
   }
 
@@ -6986,9 +7067,9 @@
   }
   function agOpenPcSettings() {
     try {
-      var tab = document.querySelector('.set-tab[data-page="pc"]');
+      var tab = document.querySelector('.set-tab[data-page="control"]');
       if (tab) { tab.click(); return; }
-      if (typeof openSettings === "function") { openSettings("pc"); return; }
+      if (typeof openSettings === "function") { openSettings("control"); return; }
       window.open("/?settings=1#pc", "_blank");
     } catch (e) { }
   }
@@ -7291,18 +7372,10 @@
   }
 
   var SET_PAGES = [
-    { id: "model",   label: "模型",   ico: "🧠", keys: ["model", "pane-conn"] },
-    { id: "persona", label: "人设",   ico: "🎭", keys: ["pane-persona"] },
-    { id: "sticker", label: "表情",   ico: "😊", keys: ["sticker", "pane-sticker"] },
-    { id: "window",  label: "窗口",   ico: "🪟", keys: ["window"] },
-    { id: "daylog",  label: "日志",   ico: "📝", keys: ["daylog"] },
-    { id: "data",    label: "数据",   ico: "💾", keys: ["pane-data"] },
-    { id: "keys",    label: "键位",   ico: "⌨",  keys: ["pane-keys"] },
-    { id: "workbench", label: "工作台", ico: "🔌", keys: [] },
-    { id: "pc",      label: "电脑",   ico: "🖥", keys: ["pc"] },
-    { id: "memory",  label: "记忆",   ico: "🧠", keys: [] },
-    { id: "agent",   label: "Agent",  ico: "🧩", keys: [] },
-    { id: "v2",      label: "架构 v2", ico: "🧬", keys: [] }
+    { id: "control", label: "总控与放权", ico: "◈", keys: ["pc", "v2", "model"] },
+    { id: "character", label: "性格与外观", ico: "◐", keys: ["appearance", "pane-persona", "pane-sticker"] },
+    { id: "memory", label: "记忆与技能", ico: "◇", keys: [] },
+    { id: "advanced", label: "进阶与诊断", ico: "⋯", keys: ["pane-conn", "daylog", "pane-data", "pane-keys"] }
   ];
   var setApplyTimer = 0, intimacyDirty = false, intimacyClear = 0;
 
@@ -7421,7 +7494,7 @@
     }
     if (jumpBtn) {
       jumpBtn.addEventListener("click", function () {
-        var kb = document.querySelector('.set-tab[data-page="keys"]');
+        var kb = document.querySelector('.set-tab[data-page="advanced"]');
         if (kb) kb.click();
       });
     }
@@ -7519,6 +7592,71 @@
     + '<button type="button" id="v2SkillsTestBtn">试跑「电脑一键体检」</button>'
     + '<button type="button" id="v2PcFeasBtn">复查电脑控制可行性</button></div></details>';
 
+  // 四页极简资讯架构：旧控件仍保留兼容监听器，但不再占据主导航。
+  V2_PAGE_HTML = ''
+    + '<div class="settings-hero"><h3>当前状态</h3>'
+    + '<p id="v2Toast">权限、模型与语音均按真实路由显示。</p>'
+    + '<div class="v2-pill-bar" id="v2PillBar" style="margin-top:10px">'
+    + '<span class="v2-pill" id="v2PillMode">路由：读取中</span>'
+    + '<span class="v2-pill" id="v2PillVoice">语音：读取中</span>'
+    + '<span class="v2-pill" id="v2PillMem">内存：-- MB</span>'
+    + '<span class="v2-pill" id="v2PillSleep">记忆：读取中</span></div></div>'
+    + '<div class="field"><label>按原句试说（短句快取 → F5 → Windows 中文语音）</label>'
+    + '<div class="tip" id="v2NoGpuTip">正在检测 F5 与 Windows 原生语音…</div>'
+    + '<div class="voice-test-row"><input id="v2VoiceText" value="今天晚上十点零五分，我已经帮你打开网页了" '
+    + 'aria-label="任意试说文字" placeholder="输入任意中文句子">'
+    + '<button type="button" id="v2TestVoiceBtn">试说这句</button>'
+    + '<button type="button" id="v2DiagBtn">语音体检</button></div>'
+    + '<div class="tip" id="v2VoiceResult" role="status" aria-live="polite"></div></div>'
+    + '<div class="field"><label>模型路由</label>'
+    + '<div class="tip" id="v2UsageTip">用量统计加载中… <span id="v2CloudBadge">读取中</span></div></div>'
+    + '<details class="v2-acc" open><summary>资源与低耗</summary>'
+    + '<label style="display:flex;align-items:center;gap:8px;font-weight:400;margin:8px 0">'
+    + '<input type="checkbox" id="v2PowerSave"> 低耗模式（暂停非必要轮询与动效）</label>'
+    + '<div class="tip" id="v2PerfTip">正在读取真实进程内存…</div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">'
+    + '<button type="button" id="v2ReclaimBtn">释放内存</button>'
+    + '<button type="button" id="v2T0ToggleBtn">纯离线：读取中</button></div></details>';
+
+  var CHARACTER_EXTRA_HTML = ''
+    + '<details class="mb-group" data-g="character-policy" open><summary>性格与互动</summary>'
+    + '<div class="mb-sec">'
+    + '<div class="tip" id="v2TriformMeta">正在读取三形态记忆…</div>'
+    + '<div id="v2TriformCards" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0"></div>'
+    + '<label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="v2TriformOn"> 按相识时间演化语气</label>'
+    + '<label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="v2ReflectorOn"> 自然口语审校</label>'
+    + '<label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="v2StrictMiko"> 玖曦保持极冷少言</label>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">'
+    + '<button type="button" id="v2TriformRefresh">刷新三形态</button>'
+    + '<button type="button" id="v2PatDemoBtn">摸一下小狗头</button></div>'
+    + '<label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="v2TransparentBg"> 透明背景立绘</label>'
+    + '<label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="v2ShowStage" checked> 显示桌面互动小狗</label>'
+    + '<div class="tip" id="v2PillStageStatus">外观会立即同步</div></div></details>';
+
+  var SKILLS_EXTRA_HTML = ''
+    + '<details class="mb-group" data-g="skills" open><summary>已加载插件与 Skills</summary>'
+    + '<div class="mb-sec"><div class="tip" id="v2SkillsTip" role="status" aria-live="polite">正在读取已加载插件与 Skills 清单…</div>'
+    + '<div id="v2SkillsList" style="display:flex;flex-direction:column;gap:6px;margin:8px 0"></div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap">'
+    + '<button type="button" id="v2SkillsReloadBtn">刷新 / 热重载</button>'
+    + '<button type="button" id="v2SkillsTestBtn">电脑一键体检</button></div></div></details>'
+    + '<details class="mb-group" data-g="sleep" open><summary>睡眠整理</summary>'
+    + '<div class="mb-sec"><div class="tip" id="v2SleepReportTip">正在检查睡眠整理与记忆库…</div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'
+    + '<button type="button" id="v2SleepReportBtn">刷新</button>'
+    + '<button type="button" id="v2SleepNowBtn">开始 / 唤醒整理</button>'
+    + '<button type="button" id="v2SleepPruneBtn">记忆衰减剪枝</button></div></div></details>';
+
+  var ADVANCED_USAGE_HTML = ''
+    + '<details class="mb-group" data-g="advanced-runtime" open><summary>运行模式与系统工具</summary>'
+    + '<div class="mb-sec"><div class="mb-row">'
+    + '<button type="button" id="v2ModeEcoBtn">低耗</button>'
+    + '<button type="button" id="v2ModeNormBtn">标准</button>'
+    + '<button type="button" id="v2ModeSuperBtn">三态协作</button></div>'
+    + '<div class="tip" id="v2SlotTip">正在检测扩展插槽…</div>'
+    + '<div class="mb-row"><button type="button" id="v2SlotReloadBtn">重载扩展</button>'
+    + '<button type="button" id="v2PcFeasBtn">复查系统能力</button></div></div></details>';
+
   function _v2Note(msg) {
     var el = $("v2Toast");
     if (el) el.textContent = msg;
@@ -7571,8 +7709,9 @@
       if ($("v2ReflectorOn")) $("v2ReflectorOn").checked = !!cfg.reflector_enabled;
       if ($("v2StrictMiko")) $("v2StrictMiko").checked = !!cfg.reflector_strict_miko;
       if ($("v2SleepDedup")) $("v2SleepDedup").checked = !!cfg.sleep_dedup_first;
+      if ($("v2StrictSafety")) $("v2StrictSafety").checked = !!cfg.strict_safety_mode;
       var ks = $("v2KillStatus");
-      if (ks) ks.textContent = cfg.pc_killswitch ? "当前：已熔断（仅纯对话）" : "当前：正常受护";
+      if (ks) ks.textContent = cfg.strict_safety_mode ? "当前：严格保护（只读）" : "当前：自主放权";
       var cl = $("v2ConstraintList");
       if (cl) {
         var allowed = ["只读不改", "删除前先问", "严禁外发"];
@@ -7636,7 +7775,11 @@
       fetch("/api/v2/nogpu/status").then(function (r) { return r.json(); }).then(function (st) {
         if (!st || !st.ok) return;
         var tip = $("v2NoGpuTip");
-        if (tip) tip.textContent = (st.tip || "") + " ｜ 小狗素材：" + (st.pack_wavs || 0) + " 条";
+        if (tip) {
+          tip.textContent = (st.tip || "") + " ｜ 快取素材：" + (st.pack_wavs || 0)
+            + " 条 ｜ F5：" + (st.f5_ready ? "就绪" : (st.clone_configured ? "待启动" : "未配置"))
+            + " ｜ Windows 中文语音：" + (st.native_tts_available ? "可用" : "不可用");
+        }
         document.querySelectorAll('input[name="v2NoGpuVoice"]').forEach(function (rd) {
           rd.checked = (rd.value === st.voice_mode);
         });
@@ -7671,14 +7814,24 @@
     var tv = $("v2TestVoiceBtn");
     if (tv) {
       tv.addEventListener("click", function () {
-        _v2Note("正在试播小狗声音…");
+        var sample = trim(($("v2VoiceText") || {}).value || "");
+        if (!sample) { _v2Note("先输入任意一句想听的话"); return; }
+        if ($("v2VoiceResult")) $("v2VoiceResult").textContent = "正在按原句合成/朗读…";
+        _v2Note("正在试说当前原句…");
         fetch("/api/v2/nogpu/test_voice", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: "好的收到啦，我在呢。" })
+          body: JSON.stringify({ text: sample })
         }).then(function (r) { return r.json(); }).then(function (res) {
-          _v2Note((res && res.message) || "试播完成");
-        }).catch(function () { _v2Note("试播请求失败"); });
+          var msg = (res && res.message) || "试播完成";
+          if ($("v2VoiceResult")) {
+            $("v2VoiceResult").textContent = msg + (res && res.engine ? " ｜ 引擎：" + res.engine : "");
+          }
+          _v2Note(msg);
+        }).catch(function () {
+          if ($("v2VoiceResult")) $("v2VoiceResult").textContent = "试说请求失败";
+          _v2Note("试说请求失败");
+        });
       });
     }
     var db = $("v2DiagBtn");
@@ -7690,36 +7843,68 @@
         }).catch(function () { _v2Note("体检失败"); });
       });
     }
-    function _v2LoadSkills() {
-      fetch("/api/v2/skills").then(function (r) { return r.json(); }).then(function (d) {
-        if (!d || !d.ok) return;
-        var tip = $("v2SkillsTip");
-        var list = $("v2SkillsList");
-        var sks = d.skills || [];
-        var pls = d.plugins || [];
-        if (tip) {
-          tip.textContent = "已加载内置插件 " + pls.length + " 个 ｜ 声明式技能 " + sks.length
-            + " 项 ｜ 电脑控制：" + (d.pc_killswitch ? "已熔断" : (d.pc_enabled ? "已开启" : "已关闭"));
-        }
-        document.querySelectorAll('input[name="v2PlannerMode"]').forEach(function (rd) {
-          rd.checked = (rd.value === (d.planner_mode || "rule"));
-        });
-        if (list) {
-          if (!sks.length) {
-            list.innerHTML = '<div class="tip">skills/ 目录暂无声明式技能，可放入 JSON 清单后点热重载。</div>';
-          } else {
-            list.innerHTML = sks.map(function (s) {
-              var badge = s.external ? "外部接入" : "内置流程";
-              var ck = s.enabled ? " checked" : "";
-              return '<label style="display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border:1px solid rgba(128,128,128,.22);border-radius:8px;font-weight:400;margin:0">'
-                + '<input type="checkbox" class="v2-sk-chk" data-id="' + esc(s.id) + '"' + ck + ' style="margin-top:3px">'
-                + '<span style="font-size:12px;line-height:1.45"><b>' + esc(s.name) + '</b> '
-                + '<span style="opacity:.7">[' + badge + ' · ' + esc(s.type) + ' · ' + esc(s.risk) + ']</span><br>'
-                + '<span style="opacity:.82">' + esc(s.summary || "") + '</span></span></label>';
-            }).join("");
+    var _v2SkillsSeq = 0;
+    function _v2LoadSkills(force) {
+      var tip = $("v2SkillsTip");
+      var list = $("v2SkillsList");
+      if (!tip && !list) return Promise.resolve(null);
+      var seq = ++_v2SkillsSeq;
+      if (tip) tip.textContent = "正在读取已加载插件与 Skills 清单…";
+      var timer = setTimeout(function () {
+        if (seq !== _v2SkillsSeq) return;
+        if (tip) tip.textContent = "读取超时：可点「刷新 / 热重载」重试";
+        if (list) list.innerHTML = '<div class="tip">技能接口未在 6 秒内返回，主界面仍可继续使用。</div>';
+      }, 6000);
+      return fetch("/api/v2/skills?t=" + Date.now(), { cache: "no-store" })
+        .then(function (r) {
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          return r.json();
+        })
+        .then(function (d) {
+          clearTimeout(timer);
+          if (seq !== _v2SkillsSeq) return d;
+          if (!d || !d.ok) throw new Error((d && d.message) || "技能接口不可用");
+          var sks = d.skills || [];
+          var pls = d.plugins || [];
+          var externalCount = sks.filter(function (s) { return !!s.external; }).length;
+          if (tip) {
+            tip.textContent = "已加载插件 " + pls.length + " 个 ｜ Skills " + sks.length
+              + " 项（外部 " + externalCount + "）｜ 电脑控制："
+              + (d.strict_safety_mode ? "只读保护" : (d.pc_killswitch ? "已熔断" : (d.pc_enabled ? "已放权" : "已关闭")));
           }
-        }
-      }).catch(function () { });
+          if (list) {
+            if (!sks.length && !pls.length) {
+              list.innerHTML = '<div class="tip">目前 0 个外部技能；可把 Skills 放入目录后刷新。</div>';
+            } else {
+              var pluginHtml = pls.map(function (p) {
+                return '<div class="tip"><b>' + esc(p.name || p.id) + '</b> · 插件 ' + esc(p.version || "1.0.0") + '</div>';
+              }).join("");
+              if (externalCount === 0) {
+                pluginHtml = '<div class="tip">目前 0 个外部技能；下面是内置流程与插件。</div>' + pluginHtml;
+              }
+              var skillHtml = sks.map(function (s) {
+                var badge = s.external ? "外部接入" : "内置流程";
+                var ck = s.enabled ? " checked" : "";
+                return '<label style="display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border:1px solid rgba(128,128,128,.22);border-radius:8px;font-weight:400;margin:0">'
+                  + '<input type="checkbox" class="v2-sk-chk" data-id="' + esc(s.id) + '"' + ck + ' style="margin-top:3px">'
+                  + '<span style="font-size:12px;line-height:1.45"><b>' + esc(s.name) + '</b> '
+                  + '<span style="opacity:.7">[' + badge + ' · ' + esc(s.type) + ' · ' + esc(s.risk) + ']</span><br>'
+                  + '<span style="opacity:.82">' + esc(s.summary || "") + '</span></span></label>';
+              }).join("");
+              list.innerHTML = pluginHtml + skillHtml;
+            }
+          }
+          document.querySelectorAll('input[name="v2PlannerMode"]').forEach(function (rd) {
+            rd.checked = (rd.value === (d.planner_mode || "rule"));
+          });
+          return d;
+        }).catch(function (err) {
+          clearTimeout(timer);
+          if (seq !== _v2SkillsSeq) return null;
+          if (tip) tip.textContent = "技能清单读取失败：" + String((err && err.message) || "未知错误") + "，可点刷新重试";
+          if (list) list.innerHTML = '<div class="tip">目前 0 个外部技能（接口未返回清单）。</div>';
+          return null;
+        });
     }
     var skList = $("v2SkillsList");
     if (skList) {
@@ -7755,9 +7940,11 @@
     var skReload = $("v2SkillsReloadBtn");
     if (skReload) {
       skReload.addEventListener("click", function () {
+        if ($("v2SkillsTip")) $("v2SkillsTip").textContent = "正在热重载并重新扫描 Skills…";
+        _v2LoadSkills(true);
         fetch("/api/v2/skills/reload", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
           .then(function (r) { return r.json(); }).then(function (res) {
-            _v2LoadSkills();
+            _v2LoadSkills(true);
             _v2Note((res && res.message) || "已重新加载技能与插件");
           }).catch(function () { _v2Note("热重载失败"); });
       });
@@ -7822,6 +8009,7 @@
       if ($("v2TransparentBg")) $("v2TransparentBg").checked = transOn;
       if ($("v2ShowStage")) $("v2ShowStage").checked = showOn;
       if ($("v2PillStage")) $("v2PillStage").textContent = "立绘：" + (transOn ? "透明背景" : "卡片背景");
+      if ($("v2PillStageStatus")) $("v2PillStageStatus").textContent = "当前立绘：" + (transOn ? "透明背景" : "卡片背景");
     }
     var tb = $("v2TransparentBg");
     if (tb) {
@@ -7878,8 +8066,10 @@
       fetch("/api/v2/perf/status").then(function (r) { return r.json(); }).then(function (pf) {
         if (!pf || !pf.ok) return;
         document.documentElement.setAttribute("data-eco", pf.power_save ? "1" : "0");
-        if ($("v2PerfTip")) $("v2PerfTip").textContent = pf.tip || "";
-        if ($("v2PillMem")) $("v2PillMem").textContent = "内存：" + (pf.rss_mb || 0) + " MB" + (pf.power_save ? " · 低耗" : "");
+        var rss = Number(pf.rss_mb || 0);
+        var memText = rss > 0 ? (rss.toFixed(1) + " MB") : "读取失败";
+        if ($("v2PerfTip")) $("v2PerfTip").textContent = pf.tip || ("当前进程内存：" + memText);
+        if ($("v2PillMem")) $("v2PillMem").textContent = "内存：" + memText + (pf.power_save ? " · 低耗" : "");
       }).catch(function () { });
     }
     var rcBtn = $("v2ReclaimBtn");
@@ -7909,12 +8099,21 @@
         _v2T0Enabled = !!u.t0_only;
         var btn = $("v2T0ToggleBtn");
         if (btn) btn.textContent = _v2T0Enabled ? "纯 T0 离线：开" : "纯 T0 离线：关";
-        var badge = u.last_cloud_used ? "☁️ 本次已上云" : "🔒 纯本地运行";
+        var routeKind = (typeof modeKind === "function") ? modeKind() : "local";
+        var badge = "";
+        if (u.t0_only) badge = "◌ 纯离线";
+        else if (u.last_cloud_used) badge = "☁ 本次已上云";
+        else if (routeKind === "cloud") badge = (u.calls > 0 ? "☁ 云端已选（本次未用云）" : "☁ 云端已选");
+        else if (routeKind === "brain") badge = "◇ 本机大脑";
+        else badge = "● 本地运行";
         var tip = $("v2UsageTip");
         if (tip) {
           tip.innerHTML = "Token：" + (u.prompt_tokens || 0) + " 入 / " + (u.completion_tokens || 0) + " 出"
             + " ｜ 耗时：" + (u.last_elapsed_ms || 0) + "ms ｜ 探活缓存命中：" + (u.cache_hits || 0)
             + " ｜ 内存：" + (u.rss_mb || 0) + "MB ｜ <span id=\"v2CloudBadge\" style=\"font-weight:600\">" + badge + "</span>";
+        }
+        if ($("v2PillMode")) {
+          $("v2PillMode").textContent = "路由：" + badge.replace(/^[^\s]+\s*/, "");
         }
       }).catch(function () { });
     }
@@ -8057,6 +8256,14 @@
     _v2LoadSlot();
     _v2LoadPcFeas();
     _v2LoadSkills();
+    loadTools();
+    window._v2LoadConfig = _v2LoadConfig;
+    window._v2LoadNoGpu = _v2LoadNoGpu;
+    window._v2LoadPerf = _v2LoadPerf;
+    window._v2LoadSleepReport = _v2LoadSleepReport;
+    window._v2LoadSkills = _v2LoadSkills;
+    window._v2RenderTriform = _v2RenderTriform;
+    window._v2LoadRuntimeUsage = _v2LoadRuntimeUsage;
   }
 
   function buildSettingsShell() {
@@ -8066,6 +8273,7 @@
     shell.className = "set-shell";
     var nav = document.createElement("aside");
     nav.className = "set-nav";
+    nav.setAttribute("aria-label", "设置导航");
     nav.innerHTML = '<div class="set-title"><img class="pp-logo pp-logo-lg" src="/logo.png" alt=""><span>设置</span></div>' +
       SET_PAGES.map(function (p, i) {
         return '<button class="set-tab' + (i === 0 ? " on" : "") + '" data-page="' + p.id + '">' +
@@ -8074,20 +8282,31 @@
       '<div class="set-hint">改完立即生效<br>聊天窗不用关</div>';
     var body = document.createElement("main");
     body.className = "set-body";
+    body.setAttribute("aria-label", "设置内容");
     SET_PAGES.forEach(function (p, i) {
       var sec = document.createElement("section");
       sec.className = "set-page" + (i === 0 ? " on" : "");
       sec.setAttribute("data-page", p.id);
+      if (p.id === "memory") sec.innerHTML = MEMORY_PAGE_HTML + SKILLS_EXTRA_HTML;
+      if (p.id === "advanced") sec.innerHTML = ADVANCED_USAGE_HTML + AGENT_PAGE_HTML + WORKBENCH_PAGE_HTML;
       p.keys.forEach(function (key) {
         var node = document.querySelector('.mb-group[data-g="' + key + '"]') || $(key);
+        if (node && key === "appearance") {
+          node.hidden = false;
+          node.open = true;
+        }
         if (node) sec.appendChild(node);
       });
-      // 记忆页没有现成节点可搬，整页 HTML 直接注入
-      if (p.id === "memory") sec.innerHTML = MEMORY_PAGE_HTML;
-      // Agent 页同理：工具清单 / 审计 / 快照 / 人格画像
-      if (p.id === "agent") sec.innerHTML = AGENT_PAGE_HTML;
-      if (p.id === "workbench") sec.innerHTML = WORKBENCH_PAGE_HTML;
-      if (p.id === "v2") sec.innerHTML = V2_PAGE_HTML;
+      if (p.id === "character") {
+        var extra = document.createElement("div");
+        extra.innerHTML = CHARACTER_EXTRA_HTML;
+        while (extra.firstChild) sec.appendChild(extra.firstChild);
+      }
+      if (p.id === "control") {
+        var controlExtra = document.createElement("div");
+        controlExtra.innerHTML = V2_PAGE_HTML;
+        while (controlExtra.firstChild) sec.appendChild(controlExtra.firstChild);
+      }
       body.appendChild(sec);
     });
     shell.appendChild(nav);
@@ -8112,8 +8331,20 @@
       var jump = qTab || localStorage.getItem("pp_open_set_page");
       if (jump) {
         localStorage.removeItem("pp_open_set_page");
+        var pageAlias = {
+          v2: "control", pc: "control", model: "control", workbench: "advanced",
+          persona: "character", sticker: "character", window: "character",
+          agent: "memory", daylog: "advanced", data: "advanced", keys: "advanced"
+        };
+        jump = pageAlias[jump] || jump;
         var jb = nav.querySelector('.set-tab[data-page="' + jump + '"]');
-        if (jb) jb.click();
+        if (jb) {
+          nav.querySelectorAll(".set-tab").forEach(function (x) { x.classList.toggle("on", x === jb); });
+          body.querySelectorAll(".set-page").forEach(function (x) {
+            x.classList.toggle("on", x.getAttribute("data-page") === jump);
+          });
+          body.scrollTop = 0;
+        }
       }
     } catch (e) { }
 
@@ -8127,9 +8358,15 @@
       });
       body.scrollTop = 0;
       // 切到 Agent 页时对一次版本：后端有变动就重绘，没变就不做事
-      if (id === "agent") { try { agSync(agRefresh); } catch (e) { } }
-      if (id === "workbench") { try { _wbRefreshStatus(); } catch (e) { } }
-      if (id === "v2") { try { _v2LoadConfig(); _v2RenderTriform(); } catch (e) { } }
+      if (id === "advanced") {
+        try { agSync(agRefresh); } catch (e) { }
+        try { _wbRefreshStatus(); } catch (e) { }
+      }
+      if (id === "control") {
+        try { _v2LoadConfig(); loadTools(); _v2LoadNoGpu(); _v2LoadPerf(); } catch (e) { }
+      }
+      if (id === "character") { try { _v2RenderTriform(); } catch (e) { } }
+      if (id === "memory") { try { _v2LoadSkills(true); _v2LoadSleepReport(); } catch (e) { } }
     });
 
     // 改任何一项 → 防抖 400ms 写回 state（不用再点保存）
@@ -8323,6 +8560,7 @@
     refreshStatus();
     if (mode === "local" || mode === "cloud") pingProxy();
     renderModeBar();
+    if (typeof window._v2LoadRuntimeUsage === "function") setTimeout(window._v2LoadRuntimeUsage, 0);
   }
 
   // 齿轮 = 设置入口：一律走独立设置窗口（在设置窗口里则只是回到设置页）

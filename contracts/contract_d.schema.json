@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "x-contract-version": "ag8.v2",
-  "x-contract-fingerprint": "f5c13a9aca966f775af612fbf68dee12930ca7040c05b1066794f741171735ea",
+  "x-contract-fingerprint": "fdbef5c7ffa433ebab186304861bacdd8bd1a470a07566d181f1407ba40e5d50",
   "x-contract-payload": {
     "contract_version": "ag8.v2",
     "a": {
@@ -211,6 +211,7 @@
         "phrase_bank",
         "lru_cache",
         "async_synth",
+        "system_speech",
         "degraded_click",
         "muted",
         "miss",
@@ -220,6 +221,7 @@
         "phrase_bank",
         "lru_cache",
         "async_synth",
+        "system_speech",
         "degraded_click"
       ],
       "phrase_aliases": {

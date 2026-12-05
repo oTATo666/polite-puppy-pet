@@ -1,4 +1,4 @@
-"""AG-6f 专项测试：自动后台无感拉起隐藏 F5 服务 + 默认禁用 SAPI 机械音 + 标点归一与真小狗 wav 兜底。"""
+"""F5 自动拉起、任意文本系统语音保底、标点归一与子进程回收专项测试。"""
 from __future__ import annotations
 
 import hashlib
@@ -74,8 +74,8 @@ def _seed_puppy_voice_pack(data_dir: Path) -> Path:
     return vroot
 
 
-def test_01_default_disables_sapi_and_falls_back_to_puppy_wav(monkeypatch, tmp_path):
-    """彻底停用 Windows SAPI：即使设置 VOICE_ALLOW_SYSTEM=1 也绝不触发 SAPI，只走 100% 真小狗 wav 兜底。"""
+def test_01_unmatched_free_text_falls_back_to_exact_windows_speech(monkeypatch, tmp_path):
+    """F5 未就绪时，未命中短句的自由文本必须交给系统语音精确朗读。"""
     monkeypatch.setenv("VOICE_ALLOW_SYSTEM", "1")
     monkeypatch.delenv("VOICE_TTS_URL", raising=False)
     data_dir = tmp_path / "ud_no_sapi"
@@ -85,22 +85,19 @@ def test_01_default_disables_sapi_and_falls_back_to_puppy_wav(monkeypatch, tmp_p
         speech = mod.SpeechEngine()
         speech.pack.auto_pick("小狗")
         try:
-            assert speech.allow_sapi_fallback is False
-            assert speech.sapi_enabled is False
-            assert speech._sapi_speak("绝不能用系统机械音") is False
-
+            assert speech.allow_sapi_fallback is True
+            assert speech.sapi_enabled is True
+            spoken: list[str] = []
+            monkeypatch.setattr(speech, "_sapi_speak", lambda text: (spoken.append(text), True)[1])
+            monkeypatch.setattr(mod, "launch_clone_service", lambda: False)
             monkeypatch.setattr(speech.clone, "ready", lambda: True)
             monkeypatch.setattr(speech.clone, "speak", lambda t: {"ok": False, "message": "warming"})
-            monkeypatch.setattr(speech.pack, "play_text", lambda p: (True, 0.42))
-            monkeypatch.setattr(speech.pack, "play", lambda intent, text="": (True, 0.38))
-
-            # 无标点命中、且 F5 正在预热 → 绝不调用 SAPI，走真小狗 pack-fallback
             r1 = speech.speak("今天天气真不错呀，我们去公园散步吧")
-            assert r1["ok"] is True and r1["engine"] == "pack-fallback"
-
-            # 带情绪 intent 时同样走真小狗 pack-fallback
+            assert r1["ok"] is True and r1["engine"] == "sapi-fallback"
+            assert spoken[-1] == "今天天气真不错呀，我们去公园散步吧"
             r2 = speech.speak("好开心能见到你呀，主人", intent="greet")
-            assert r2["ok"] is True and r2["engine"] == "pack-fallback"
+            assert r2["ok"] is True and r2["engine"] == "sapi-fallback"
+            assert spoken[-1] == "好开心能见到你呀，主人"
         finally:
             speech.shutdown()
     finally:

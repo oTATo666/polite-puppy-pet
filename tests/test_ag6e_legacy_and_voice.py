@@ -181,6 +181,8 @@ def test_03_three_layer_voice_chain_and_f5_subprocess_cleanup(monkeypatch, tmp_p
         speech.pack.auto_pick("小狗")
         speech.clone_always = True
         try:
+            sapi_lines: list[str] = []
+            monkeypatch.setattr(speech, "_sapi_speak", lambda text: (sapi_lines.append(text), True)[1])
             # 1) 第 1 层：命中短句 → pack-text 0ms 播报
             monkeypatch.setattr(speech.pack, "play_text", lambda p: (True, 0.35))
             r1 = speech.speak("好")
@@ -193,16 +195,17 @@ def test_03_three_layer_voice_chain_and_f5_subprocess_cleanup(monkeypatch, tmp_p
             r2 = speech.speak("这是一句全新的任意对话内容测试")
             assert r2["ok"] is True and r2["engine"] == "clone"
 
-            # 3) AG-6f 定稿：彻底停用 Windows SAPI，F5 合成失败/超时 → 100% 回落真小狗原声 pack-fallback
+            # 3) F5 失败 → Windows 原生语音精确朗读当前原句
             monkeypatch.setattr(speech.clone, "speak", lambda t: {"ok": False, "message": "timeout"})
             r3 = speech.speak("另一句测试真小狗原声兜底回落的对话内容")
-            assert r3["ok"] is True and r3["engine"] == "pack-fallback"
+            assert r3["ok"] is True and r3["engine"] == "sapi-fallback"
+            assert sapi_lines[-1] == "另一句测试真小狗原声兜底回落的对话内容"
 
-            # 即使没有短句包也绝不回落 SAPI，安全静默返回 silent
-            assert speech._sapi_speak("测试绝不调用SAPI") is False
+            # 即使没有短句包，系统语音仍能读出任意原句
             speech.pack.name = ""
             r4 = speech.speak("再测一次无短句包时绝不触发系统机械音")
-            assert r4["ok"] is True and r4.get("silent") is True and r4.get("engine") != "sapi-fallback"
+            assert r4["ok"] is True and r4["engine"] == "sapi-fallback"
+            assert sapi_lines[-1] == "再测一次无短句包时绝不触发系统机械音"
         finally:
             speech.shutdown()
 

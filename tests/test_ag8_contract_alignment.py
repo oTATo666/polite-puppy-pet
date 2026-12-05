@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -69,9 +70,12 @@ def main() -> str:
 
 
 def _run_script(*args: str) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
         [sys.executable, str(SCRIPT), *args],
         cwd=str(REPO_ROOT),
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",

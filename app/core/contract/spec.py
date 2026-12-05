@@ -450,12 +450,19 @@ CONTRACT_C_HIT_KINDS = (
     "phrase_bank",
     "lru_cache",
     "async_synth",
+    "system_speech",
     "degraded_click",
     "muted",
     "miss",
     "empty",
 )
-CONTRACT_C_F5_DEGRADE_ORDER = ("phrase_bank", "lru_cache", "async_synth", "degraded_click")
+CONTRACT_C_F5_DEGRADE_ORDER = (
+    "phrase_bank",
+    "lru_cache",
+    "async_synth",
+    "system_speech",
+    "degraded_click",
+)
 
 # 高频交互短句归一化别名映射（招呼 / 点击反馈 / 番茄钟提醒 / 窗口 B 审批与导出反馈）
 # 只读映射：调用方无法 mutate 污染契约单源
@@ -523,6 +530,8 @@ def validate_contract_c(phrase: Any = None) -> bool:
     order = CONTRACT_C_F5_DEGRADE_ORDER
     if order[:2] != ("phrase_bank", "lru_cache"):
         raise ContractViolation("契约 C：降级链前两级必须是 phrase_bank -> lru_cache")
+    if "system_speech" not in order or order.index("system_speech") >= order.index("degraded_click"):
+        raise ContractViolation("契约 C：系统语音必须位于音效降级之前")
     if order[-1] != "degraded_click":
         raise ContractViolation("契约 C：降级链末级必须是 degraded_click")
     if len(set(order)) != len(order):

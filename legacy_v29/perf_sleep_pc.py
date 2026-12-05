@@ -172,8 +172,9 @@ def pc_feasibility_matrix(
     tool_cfg: dict[str, Any],
     pc_killswitch: bool = False,
     persistent_constraints: list[str] | None = None,
+    strict_safety_mode: bool = False,
 ) -> dict[str, Any]:
-    """逐项体检 8 项电脑控制工具在当前环境与安全配置下的真实可行性。"""
+    """逐项体检电脑控制工具在当前环境与两级权限下的真实可行性。"""
     is_win = sys.platform == "win32"
     has_pil = importlib.util.find_spec("PIL") is not None
     cfg = dict(tool_cfg or {})
@@ -181,6 +182,7 @@ def pc_feasibility_matrix(
     levels = cfg.get("levels") if isinstance(cfg.get("levels"), dict) else {}
     confirm_level = int(cfg.get("confirm_level", 2))
     allow_apps = list(cfg.get("allow_apps") or [])
+    tool_switches = cfg.get("tool_switches") if isinstance(cfg.get("tool_switches"), dict) else {}
     c_list = [str(c or "").strip().lower() for c in (persistent_constraints or []) if str(c or "").strip()]
     readonly_on = any(k in c for c in c_list for k in ("只读不改", "只起草不发送", "只看不改", "readonly"))
 
@@ -197,12 +199,21 @@ def pc_feasibility_matrix(
         status = "ready"
         reason = "可直接对话触发"
 
-        if pc_killswitch:
+        tier = str(sp.get("tier") or ("high" if lv >= confirm_level else "ordinary"))
+        switched = bool(tool_switches.get(name, tier == "ordinary"))
+
+        if strict_safety_mode and not bool(sp.get("readonly", False)):
+            status = "blocked"
+            reason = "严格安全保护模式已开启（只读锁）"
+        elif pc_killswitch:
             status = "blocked"
             reason = "已开启电脑控制熔断（Alt+K）"
         elif not enabled:
             status = "blocked"
             reason = "电脑控制总开关已关闭"
+        elif not switched:
+            status = "blocked"
+            reason = "独立能力开关未开启"
         elif not levels.get(str(lv), False):
             status = "blocked"
             reason = f"L{lv} 权限级别未开启"
@@ -233,6 +244,7 @@ def pc_feasibility_matrix(
             "name": name,
             "label": label,
             "level": lv,
+            "tier": tier,
             "status": status,
             "reason": reason,
         })
@@ -243,6 +255,7 @@ def pc_feasibility_matrix(
         "is_windows": is_win,
         "pc_enabled": enabled,
         "pc_killswitch": bool(pc_killswitch),
+        "strict_safety_mode": bool(strict_safety_mode),
         "confirm_level": confirm_level,
         "allow_apps": allow_apps,
         "counts": {"ready": ready_cnt, "confirm": confirm_cnt, "other": blocked_cnt, "total": len(items)},
@@ -253,6 +266,14 @@ def pc_feasibility_matrix(
 
 def _process_rss_mb() -> float:
     """读取当前进程常驻物理内存（MB），跨平台零外部依赖。"""
+    try:
+        import psutil
+
+        value = float(psutil.Process(os.getpid()).memory_info().rss) / (1024.0 * 1024.0)
+        if value > 0:
+            return round(value, 1)
+    except (ImportError, OSError, ValueError):
+        pass
     # Linux /proc/self/status
     try:
         st = Path("/proc/self/status")
@@ -267,6 +288,7 @@ def _process_rss_mb() -> float:
     if sys.platform == "win32":
         try:
             import ctypes
+            import ctypes.wintypes as wintypes
 
             class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
                 _fields_ = [
@@ -284,8 +306,17 @@ def _process_rss_mb() -> float:
 
             pmc = PROCESS_MEMORY_COUNTERS()
             pmc.cb = ctypes.sizeof(pmc)
-            h = ctypes.windll.kernel32.GetCurrentProcess()
-            if ctypes.windll.psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            h = kernel32.GetCurrentProcess()
+            fn = getattr(ctypes.windll.psapi, "GetProcessMemoryInfo", None)
+            if fn is None:
+                fn = getattr(kernel32, "K32GetProcessMemoryInfo", None)
+            if fn is None:
+                return 0.0
+            fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), wintypes.DWORD]
+            fn.restype = wintypes.BOOL
+            if fn(h, ctypes.byref(pmc), pmc.cb):
                 return round(float(pmc.WorkingSetSize) / (1024.0 * 1024.0), 1)
         except Exception:  # noqa: BLE001
             pass
@@ -296,6 +327,14 @@ def perf_status(power_save: bool = False) -> dict[str, Any]:
     """返回当前后端进程内存、线程与低耗模式状态。"""
     rss_mb = _process_rss_mb()
     threads = threading.active_count()
+    try:
+        import psutil
+
+        proc_threads = int(psutil.Process(os.getpid()).num_threads())
+        if proc_threads > 0:
+            threads = proc_threads
+    except (ImportError, OSError, ValueError):
+        pass
     return {
         "ok": True,
         "rss_mb": rss_mb,

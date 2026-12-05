@@ -98,6 +98,8 @@ def test_m7_build_exe_ps1_assets_exclusions_bom_lf_and_checkonly():
         shell=False,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         check=False,
     )

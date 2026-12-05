@@ -1,20 +1,25 @@
-"""AG-7：真小狗 0ms 高频短句台词库 + 外置 LRU 缓存 + RTX 5060 异步无阻塞预热播放器。
+"""真小狗 0ms 快取 + F5-TTS 自由文本 + Windows 原生语音保底播放器。
 
 硬安全与隔离约束：
 - 语音包位于外置 user_data/voices/profiles/小狗/（兼容旧 user_data/voices/小狗/），绝不进 repo/ 与发布包；
 - 动态合成缓存严格写入外置 user_data/.voice_cache/phrase_lru/（LRU 淘汰），绝不写入打包临时目录或源码目录；
-- 命中短句台词库或本地 LRU 缓存时走 0ms 直出 winsound 异步通道；未命中时异步合成并回填缓存或降级真小狗原声；
+- 命中短句台词库或本地 LRU 缓存时走 0ms 直出 winsound 异步通道；
+- 未命中时异步调用本机 F5-TTS，并把新句回填外置 LRU；
+- F5 未配置、繁忙、超时或失败时，必须用 Windows System.Speech 精确朗读原句；
 - 冷启动异步预热在后台守护线程执行，绝不阻塞主窗口与托盘渲染；仅记录非敏感耗时与命中率指标；
-- 严格遵循静音开关，绝不调用 Windows SAPI 系统机械音。
+- 严格遵循静音开关；只有快取、F5 与原生语音都不可用时才降级为小狗音效。
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -41,6 +46,8 @@ _LOG = logging.getLogger("ppn.voice")
 DEFAULT_LRU_MAX_ENTRIES = CONTRACT_C_LRU_MAX_ENTRIES
 HIGH_FREQ_PHRASE_ALIASES: Mapping[str, tuple[str, ...]] = CONTRACT_C_PHRASE_ALIASES
 F5_DEGRADE_ORDER: tuple[str, ...] = CONTRACT_C_F5_DEGRADE_ORDER
+_SYSTEM_SPEECH_TIMEOUT_S = 22.0
+_F5_SYNTH_TIMEOUT_S = 12.0
 
 
 def normalize_phrase(text: Any) -> str:
@@ -81,6 +88,7 @@ class VoicePlayer:
             "bank_hits": 0,
             "lru_hits": 0,
             "misses": 0,
+            "system_speech_hits": 0,
             "degraded_hits": 0,
             "last_hit_kind": "none",
             "warmup_state": "idle",
@@ -247,28 +255,134 @@ class VoicePlayer:
         self._last_played = wav.name
         return True
 
+    @staticmethod
+    def _dynamic_f5_configured() -> bool:
+        return bool((os.environ.get("VOICE_TTS_URL") or "").strip())
+
+    def synthesize_local_f5(self, text: str) -> bytes | None:
+        """调用配置的 OpenAI 兼容 F5-TTS 端点，返回真实 WAV bytes。"""
+        url = (os.environ.get("VOICE_TTS_URL") or "").strip()
+        clean = str(text or "").strip()
+        if not url or not clean:
+            return None
+        payload = {
+            "model": (os.environ.get("VOICE_TTS_MODEL") or "tts-1").strip(),
+            "voice": (os.environ.get("VOICE_TTS_VOICE") or "小狗").strip(),
+            "input": clean[:1000],
+            "response_format": "wav",
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        key = (os.environ.get("VOICE_TTS_KEY") or "").strip()
+        if key:
+            req.add_header("Authorization", f"Bearer {key}")
+        try:
+            with urllib.request.urlopen(req, timeout=_F5_SYNTH_TIMEOUT_S) as resp:
+                raw = resp.read()
+            if len(raw) >= 44 and raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
+                return raw
+        except (OSError, ValueError, urllib.error.URLError):
+            _LOG.info("[voice] f5_synth_unavailable")
+        return None
+
+    def speak_system_exact(self, text: str) -> bool:
+        """用 Windows System.Speech 精确朗读自由文本；固定脚本、正文经环境变量传入。"""
+        clean = str(text or "").replace("\x00", "").strip()
+        if not clean or sys.platform != "win32":
+            return False
+        script = (
+            "$ErrorActionPreference='Stop';"
+            "Add-Type -AssemblyName System.Speech;"
+            "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+            "try{"
+            "$v=$s.GetInstalledVoices()|Where-Object{"
+            "$_.VoiceInfo.Culture.Name -like 'zh-*' -or "
+            "$_.VoiceInfo.Name -match 'Chinese|Huihui|Yaoyao|Kangkang'"
+            "}|Select-Object -First 1;"
+            "if($v){$s.SelectVoice($v.VoiceInfo.Name)};"
+            "$s.Rate=1;$s.Volume=85;$s.Speak($env:POLITE_PUPPY_SPEAK_TEXT)"
+            "}finally{$s.Dispose()}"
+        )
+        env = os.environ.copy()
+        env["POLITE_PUPPY_SPEAK_TEXT"] = clean[:1200]
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    script,
+                ],
+                env=env,
+                capture_output=True,
+                timeout=_SYSTEM_SPEECH_TIMEOUT_S,
+                creationflags=creationflags,
+                check=False,
+            )
+            return proc.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def _record_system_speech(self) -> None:
+        with self._lock:
+            self._metrics["system_speech_hits"] += 1
+            self._metrics["last_hit_kind"] = "system_speech"
+
+    def _system_speech_result(self, text: str) -> dict[str, Any]:
+        played = self.speak_system_exact(text)
+        if played:
+            self._record_system_speech()
+        return {
+            "ok": played,
+            "played": played,
+            "muted": False,
+            "hit_kind": "system_speech" if played else "miss",
+            "engine": "system_speech",
+            "file": "",
+        }
+
+    def _degraded_result(self, *, fallback_text: str = "") -> dict[str, Any]:
+        """原生语音也不可用时，才播小狗音效；再失败则明确返回不可播放。"""
+        res = self.play_pet_click("click")
+        with self._lock:
+            self._metrics["degraded_hits"] += 1
+            self._metrics["last_hit_kind"] = "degraded_click"
+        res["hit_kind"] = "degraded_click"
+        res["engine"] = "degraded_click"
+        return res
+
     def play_for_reply(self, bubbles: list[str] | str) -> str | None:
-        """若未静音且命中短句台词库或 LRU 缓存，0ms 异步播放对应 wav；返回播放的文件名或 None。"""
+        """当前回复先走 0ms 快取；未命中时启动自由文本动态合成/原生朗读。"""
         if self.muted:
             return None
         candidates = [bubbles] if isinstance(bubbles, str) else list(bubbles)
-        for seg in candidates:
-            wav, kind = self.lookup_cached_wav(str(seg or ""))
-            if wav is None:
-                continue
-            if self._play_wav_async(wav):
-                with self._lock:
-                    if kind == "phrase_bank":
-                        self._metrics["bank_hits"] += 1
-                    elif kind == "lru_cache":
-                        self._metrics["lru_hits"] += 1
-                    self._metrics["last_hit_kind"] = kind
-                _LOG.info("[ag7-voice] phrase_hit kind=%s file=%s", kind, wav.name)
-                return wav.name
-        with self._lock:
-            self._metrics["misses"] += 1
-            self._metrics["last_hit_kind"] = "miss"
-        return None
+        text = "，".join(str(seg or "").strip() for seg in candidates if str(seg or "").strip())
+        if not text:
+            return None
+        text = text[:240]
+        wav, kind = self.lookup_cached_wav(text)
+        if wav is not None and self._play_wav_async(wav):
+            with self._lock:
+                if kind == "phrase_bank":
+                    self._metrics["bank_hits"] += 1
+                elif kind == "lru_cache":
+                    self._metrics["lru_hits"] += 1
+                self._metrics["last_hit_kind"] = kind
+            _LOG.info("[voice] phrase_hit kind=%s file=%s", kind, wav.name)
+            return wav.name
+        res = self.play_or_synthesize(text)
+        played_name = str(res.get("file") or "")
+        if played_name:
+            return played_name
+        return str(res.get("hit_kind") or "") if res.get("ok") else None
 
     def play_or_synthesize(
         self,
@@ -277,7 +391,7 @@ class VoicePlayer:
         synthesize_fn: Callable[[str], bytes | None] | None = None,
         degrade_to_click: bool = True,
     ) -> dict[str, Any]:
-        """统一短句发声入口：0ms 命中直出 -> 未命中异步合成写外置 LRU -> 失败优雅降级真小狗原声。"""
+        """统一发声入口：0ms 快取 -> F5 异步合成写 LRU -> Windows 原生精确朗读。"""
         if self.muted:
             return {"ok": True, "played": False, "muted": True, "hit_kind": "muted", "file": ""}
         t0 = time.perf_counter()
@@ -305,31 +419,36 @@ class VoicePlayer:
             self._metrics["misses"] += 1
             self._metrics["last_hit_kind"] = "miss"
 
-        if synthesize_fn is not None:
+        synth = synthesize_fn
+        if synth is None and self._dynamic_f5_configured():
+            synth = self.synthesize_local_f5
+
+        if synth is not None:
             def _bg_synth() -> None:
                 try:
-                    raw = synthesize_fn(text)
+                    raw = synth(text)
                     if raw:
                         saved = self.store_cached_wav(text, raw)
                         if saved is not None and not self.muted:
                             self._play_wav_async(saved)
-                            _LOG.info("[ag7-voice] async_synth_cached file=%s", saved.name)
+                            _LOG.info("[voice] async_synth_cached file=%s", saved.name)
                             return
                 except Exception as exc:  # noqa: BLE001
-                    _LOG.warning("[ag7-voice] async_synth_failed err=%s", type(exc).__name__)
+                    _LOG.warning("[voice] async_synth_failed err=%s", type(exc).__name__)
+                if not self.muted and self.speak_system_exact(text):
+                    self._record_system_speech()
+                    return
                 if degrade_to_click and not self.muted:
-                    self.play_pet_click("click")
+                    self._degraded_result(fallback_text=text)
 
             threading.Thread(target=_bg_synth, name="ppn-voice-synth", daemon=True).start()
             return {"ok": True, "played": False, "async": True, "muted": False, "hit_kind": "async_synth", "file": ""}
 
+        native = self._system_speech_result(text)
+        if native.get("played"):
+            return native
         if degrade_to_click:
-            deg = self.play_pet_click("click")
-            with self._lock:
-                self._metrics["degraded_hits"] += 1
-                self._metrics["last_hit_kind"] = "degraded_click"
-            deg["hit_kind"] = "degraded_click"
-            return deg
+            return self._degraded_result(fallback_text=text)
         return {"ok": False, "played": False, "muted": False, "hit_kind": "miss", "file": ""}
 
     def start_async_warmup(self, warmup_fn: Callable[[], bool]) -> threading.Thread:
