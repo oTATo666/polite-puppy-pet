@@ -12,8 +12,10 @@
 """
 from __future__ import annotations
 
+import hmac
 import json
 import mimetypes
+import os
 import secrets as py_secrets
 import threading
 import time
@@ -21,7 +23,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from PIL import Image, ImageDraw
 
@@ -101,6 +103,12 @@ ALLOWED_BRIDGE_METHODS: frozenset[str] = frozenset({
     "promise_refresh",
     "promise_set_enabled",
     "promise_open_workbench",
+    "get_promise_write_state",
+    "set_promise_write_enabled",
+    "submit_promise_confirmation",
+    "get_promise_audit_logs",
+    "export_promise_audit_report",
+    "pet_bark",
     "hub_status",
     "hub_refresh",
     "hub_set_status_api_enabled",
@@ -218,10 +226,39 @@ class _LocalAssetServer:
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def _check_pet_token(self) -> bool:
+                """AG-4c：仅放行持有有效独立 X-Pet-Token 的本机回环请求（缺省或错误返回 401）。"""
+                expected = (os.environ.get("PROMISE_PET_TOKEN") or os.environ.get("X_PET_TOKEN") or "").strip()
+                provided = (self.headers.get("X-Pet-Token") or "").strip()
+                if not expected or not provided or not hmac.compare_digest(provided, expected):
+                    self._send_json(
+                        HTTPStatus.UNAUTHORIZED,
+                        {"ok": False, "code": "UNAUTHORIZED", "message": "缺少或无效的 X-Pet-Token"},
+                    )
+                    return False
+                return True
+
             def do_GET(self) -> None:  # noqa: N802
                 if not self._check_loopback_host():
                     return
-                raw_path = self.path.split("?", 1)[0]
+                parsed_url = urlsplit(self.path)
+                raw_path = parsed_url.path
+                # AG-4c：本机回环受控审计只读接口 GET /api/promise/audit?limit=50&status=all
+                if raw_path == "/api/promise/audit":
+                    if not self._check_pet_token():
+                        return
+                    bridge = bridge_provider() if bridge_provider else None
+                    if bridge is None:
+                        self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "message": "bridge not ready"})
+                        return
+                    qs = parse_qs(parsed_url.query)
+                    try:
+                        lim = int((qs.get("limit") or ["50"])[0])
+                    except ValueError:
+                        lim = 50
+                    st = str((qs.get("status") or ["all"])[0] or "all")
+                    self._send_json(HTTPStatus.OK, bridge.get_promise_audit_logs(limit=lim, status=st))
+                    return
                 prefix = f"/{token}/"
                 if not raw_path.startswith(prefix):
                     self.send_error(HTTPStatus.FORBIDDEN)
@@ -271,19 +308,57 @@ class _LocalAssetServer:
                 if not self._check_loopback_host():
                     return
                 raw_path = self.path.split("?", 1)[0]
+                # AG-4c：本机回环受控脱敏报告导出端点 POST /api/promise/audit/export
+                if raw_path == "/api/promise/audit/export":
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if length > 64 * 1024:
+                        self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "message": "payload too large"})
+                        return
+                    raw_post = self.rfile.read(length) if length > 0 else b""
+                    if not self._check_pet_token():
+                        return
+                    bridge = bridge_provider() if bridge_provider else None
+                    if bridge is None:
+                        self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "message": "bridge not ready"})
+                        return
+                    body_obj: dict[str, Any] = {}
+                    if raw_post:
+                        try:
+                            loaded = json.loads(raw_post.decode("utf-8"))
+                            if isinstance(loaded, dict):
+                                body_obj = loaded
+                        except (ValueError, UnicodeDecodeError):
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "invalid json"})
+                            return
+                    fmt = str(body_obj.get("format") or body_obj.get("fmt") or "md")
+                    try:
+                        lim = int(body_obj.get("limit") or 200)
+                    except (TypeError, ValueError):
+                        lim = 200
+                    st = str(body_obj.get("status") or "all")
+                    res = bridge.export_promise_audit_report(fmt=fmt, limit=lim, status=st)
+                    code = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST
+                    self._send_json(code, res)
+                    return
                 prefix = f"/{token}/api/"
+                length = int(self.headers.get("Content-Length") or 0)
                 if not raw_path.startswith(prefix):
+                    if 0 < length <= 64 * 1024:
+                        self.rfile.read(length)
                     self._send_json(HTTPStatus.FORBIDDEN, {"__error__": "forbidden"})
                     return
                 method = unquote(raw_path[len(prefix):]).strip("/")
                 if method not in ALLOWED_BRIDGE_METHODS:
+                    if 0 < length <= 64 * 1024:
+                        self.rfile.read(length)
                     self._send_json(HTTPStatus.NOT_FOUND, {"__error__": f"unknown method: {method}"})
                     return
                 bridge = bridge_provider() if bridge_provider else None
                 if bridge is None:
+                    if 0 < length <= 64 * 1024:
+                        self.rfile.read(length)
                     self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"__error__": "bridge not ready"})
                     return
-                length = int(self.headers.get("Content-Length") or 0)
                 if length > 2 * 1024 * 1024:
                     self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"__error__": "payload too large"})
                     return

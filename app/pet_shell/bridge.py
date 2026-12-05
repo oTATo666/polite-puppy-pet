@@ -53,10 +53,12 @@ from app.platform_hub.status_server import (
     PuppyStatusServer,
     sanitize_public_status,
 )
+from app.promise_bridge.audit_log import PromiseWriteAuditLog
 from app.promise_bridge.client import PromiseClient
 from app.promise_bridge.contract import UnsafeExternalUrlError, validate_external_url
 from app.promise_bridge.notify import PromiseNotifier
 from app.promise_bridge.poller import PromisePoller
+from app.promise_bridge.reconciler import PromiseWriteReconciler
 
 PET_SIZE_PRESETS: dict[str, int] = {"small": 180, "medium": 220, "large": 280}
 DEFAULT_PET_SIZE_PRESET = "medium"
@@ -160,8 +162,13 @@ class PetBridge:
         self.audio = audio_player or MciSongPlayer(self.data_dir)
         # AG-4a：promise.enabled 默认 False，构造时不启线程不发网络请求
         self._promise_poller: PromisePoller | None = promise_poller
-        # AG-4b：受控写操作控制器（默认锁定 promise_write_enabled=False）
-        self._promise_write = PromiseWriteController()
+        # AG-4b + AG-4c：受控写操作 + 外置 JSONL 审计闭环 + 超时自动对账
+        self._promise_audit = PromiseWriteAuditLog(self.data_dir)
+        self._promise_reconciler = PromiseWriteReconciler(audit_log=self._promise_audit)
+        self._promise_write = PromiseWriteController(
+            audit_log=self._promise_audit,
+            reconciler=self._promise_reconciler,
+        )
         # AG-5：platform_hub.expose_status_api 默认 False，构造时不绑端口不启线程
         self._status_server: PuppyStatusServer | None = None
         self._last_hub_probe: dict[str, Any] | None = None
@@ -884,6 +891,38 @@ class PetBridge:
             }
         res["write_state"] = self.get_promise_write_state()
         return res
+
+    # ---------- AG-4c 写操作审计记录查询与脱敏报告导出 ----------
+    def get_promise_audit_logs(self, limit: int = 50, status: str = "all") -> dict[str, Any]:
+        """倒序返回外置 user_data/logs/promise_write_audit.jsonl 脱敏记录与异常计数。"""
+        try:
+            return self._promise_audit.read_records(limit=limit, status=status)
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "items": [],
+                "total": 0,
+                "anomaly_count": 0,
+                "latest_status": "none",
+                "chain_ok": False,
+                "message": sanitize_write_text(f"读取审计日志失败：{type(exc).__name__}"),
+            }
+
+    def export_promise_audit_report(
+        self,
+        fmt: str = "md",
+        limit: int = 200,
+        status: str = "all",
+    ) -> dict[str, Any]:
+        """生成脱敏报告至 user_data/logs/exports/ 并记入审计日志，仅返回脱敏文件名摘要。"""
+        try:
+            return self._promise_audit.export_report(fmt=fmt, limit=limit, status=status, actor="human_ui")
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "code": "EXPORT_FAILED",
+                "message": sanitize_write_text(f"导出审计报告失败：{type(exc).__name__}"),
+            }
 
     # ---------- AG-5 多平台互联中枢（只读探测 + 可选 :7205 最小状态桥） ----------
     def _build_public_puppy_status(self) -> dict[str, Any]:

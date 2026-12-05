@@ -261,7 +261,7 @@ def test_07_approve_reject_roundtrip_and_offline_tolerance(tmp_path):
     bridge2.cfg["promise"]["promise_write_enabled"] = True
     config.save_config(bridge2.cfg_path, bridge2.cfg)
     r_off = bridge2.submit_promise_confirmation("r2-offline-01", "approve")
-    assert r_off["ok"] is False and r_off["code"] in ("CORE_OFFLINE", "CORE_TIMEOUT")
+    assert r_off["ok"] is False and r_off["code"] in ("CORE_OFFLINE", "CORE_TIMEOUT", "ROLLBACK_REQUIRED")
     assert "write_state" in r_off
 
 
@@ -272,7 +272,7 @@ def test_08_window_b_ui_and_redlines():
     assert "允许受控写操作（默认关闭）" in panel_html
     assert "当前为只读安全模式" in panel_html
     assert "人工二次确认" in panel_html
-    assert "审计日志与回滚记录（AG-4c 阶段启用）" in panel_html
+    assert "写操作审计记录（AG-4c）" in panel_html
 
     js_src = (REPO_ROOT / "app" / "pet_shell" / "ui" / "promise_tab.js").read_text(encoding="utf-8")
     for bad in ("innerHTML", "insertAdjacentHTML", "document.write"):

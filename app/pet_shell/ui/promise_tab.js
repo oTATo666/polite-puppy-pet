@@ -222,6 +222,7 @@
         setWriteFeedback((res && res.message) || "提交失败", true);
       }
       if (res && res.write_state) renderWriteState(res.write_state);
+      await loadAuditLogs();
     } catch (_e) {
       setWriteFeedback("提交异常：Core 离线或接口不可用", true);
     } finally {
@@ -309,6 +310,102 @@
     });
   }
 
+  function renderRollbackCard(rec) {
+    const card = document.getElementById("promise-rollback-card");
+    const body = document.getElementById("promise-rollback-body");
+    if (!card || !body) return;
+    body.replaceChildren();
+    const hint = rec && rec.rollback_hint;
+    const ik8 = String((rec && rec.idempotency_key) || "").slice(0, 8);
+    body.appendChild(
+      makeEl(
+        "div",
+        "状态：" + String((rec && rec.status) || "") +
+        " ｜ 动作：" + String((rec && rec.action) || "") +
+        " ｜ 幂等键前8位：" + ik8 +
+        ((rec && rec.error_code) ? (" ｜ 错误码：" + String(rec.error_code)) : "")
+      )
+    );
+    if (hint && typeof hint === "object") {
+      if (hint.reason) body.appendChild(makeEl("div", "原因：" + String(hint.reason), "muted"));
+      const steps = Array.isArray(hint.steps) ? hint.steps : [];
+      steps.forEach((step, idx) => {
+        body.appendChild(makeEl("div", String(idx + 1) + ". " + String(step), "muted"));
+      });
+    } else if (hint) {
+      body.appendChild(makeEl("div", String(hint), "muted"));
+    } else {
+      body.appendChild(makeEl("div", "请前往诺言工作台核对远端状态，确认未重复落盘后再决定是否重试。", "muted"));
+    }
+    card.style.display = "block";
+  }
+
+  function renderAuditLogs(data) {
+    const latestEl = document.getElementById("promise-audit-latest");
+    const anomEl = document.getElementById("promise-audit-anomaly-badge");
+    const listEl = document.getElementById("promise-audit-list");
+    if (!listEl) return;
+
+    const items = (data && Array.isArray(data.items)) ? data.items : [];
+    const anom = Number((data && data.anomaly_count) || 0);
+    const latest = String((data && data.latest_status) || "none");
+    if (latestEl) {
+      latestEl.textContent = "最近：" + (latest === "none" ? "暂无" : latest);
+      latestEl.className = "badge " + ((latest === "committed" || latest === "reconciled_committed" || latest === "approved") ? "ok" : "warn");
+    }
+    if (anomEl) {
+      anomEl.textContent = "异常 " + String(anom);
+      anomEl.className = "badge " + (anom > 0 ? "warn" : "ok");
+    }
+
+    listEl.replaceChildren();
+    if (!items.length) {
+      listEl.appendChild(makeEl("div", "暂无写操作审计记录。", "muted"));
+      return;
+    }
+
+    items.forEach((rec) => {
+      const st = String(rec.status || "");
+      const isAlert = (st === "timeout" || st === "rollback_required" || st === "failed");
+      const row = makeEl("div", null, "row");
+      row.style.justifyContent = "space-between";
+      row.style.padding = "6px 10px";
+      row.style.border = "1px solid var(--line)";
+      row.style.borderRadius = "8px";
+      if (st === "timeout" || st === "rollback_required") {
+        row.style.cursor = "pointer";
+        row.title = "点击查看回滚提示";
+        row.addEventListener("click", () => renderRollbackCard(rec));
+      }
+
+      const left = makeEl("div");
+      const ik8 = String(rec.idempotency_key || "").slice(0, 8) || "--------";
+      const line1 = makeEl(
+        "div",
+        String(rec.ts_utc || "") + " ｜ " + String(rec.action || "") + " ｜ key:" + ik8
+      );
+      line1.style.fontSize = "12px";
+      const line2 = makeEl("div", String(rec.action_summary || ""), "muted");
+      line2.style.fontSize = "12px";
+      left.appendChild(line1);
+      if (rec.action_summary) left.appendChild(line2);
+
+      const badge = makeEl("span", st, "badge " + (isAlert ? "warn" : "ok"));
+      row.appendChild(left);
+      row.appendChild(badge);
+      listEl.appendChild(row);
+    });
+  }
+
+  async function loadAuditLogs() {
+    const api = getApi();
+    if (!api || !api.get_promise_audit_logs) return;
+    try {
+      const data = await api.get_promise_audit_logs(50, "all");
+      renderAuditLogs(data);
+    } catch (_e) {}
+  }
+
   async function loadPromiseTab() {
     const api = getApi();
     if (!api) return;
@@ -322,6 +419,7 @@
         renderWriteState(ws);
       }
     } catch (_e) {}
+    await loadAuditLogs();
     try {
       if (api.hub_status) {
         const hub = await api.hub_status();
@@ -339,6 +437,8 @@
     const chkWrite = document.getElementById("chk-promise-write-enabled");
     const btnConfirmCancel = document.getElementById("btn-confirm-cancel");
     const btnConfirmSubmit = document.getElementById("btn-confirm-submit");
+    const btnAuditRefresh = document.getElementById("btn-audit-refresh");
+    const btnAuditExport = document.getElementById("btn-audit-export");
     const btnRefresh = document.getElementById("btn-promise-refresh");
     const btnOpenWeb = document.getElementById("btn-promise-open-web");
     const btnHubRefresh = document.getElementById("btn-hub-refresh");
@@ -374,6 +474,32 @@
         const reasonInput = document.getElementById("promise-confirm-reason");
         const reason = reasonInput ? String(reasonInput.value || "") : "";
         await doSubmitConfirmation(pendingModalItem.confirm_id || "", "approve", reason, [btnConfirmSubmit, btnConfirmCancel]);
+      });
+    }
+    if (btnAuditRefresh) {
+      btnAuditRefresh.addEventListener("click", async () => {
+        const fb = document.getElementById("promise-audit-feedback");
+        if (fb) fb.textContent = "刷新中…";
+        await loadAuditLogs();
+        if (fb) fb.textContent = "已刷新";
+      });
+    }
+    if (btnAuditExport) {
+      btnAuditExport.addEventListener("click", async () => {
+        const api = getApi();
+        const fb = document.getElementById("promise-audit-feedback");
+        if (!api || !api.export_promise_audit_report) return;
+        btnAuditExport.disabled = true;
+        if (fb) fb.textContent = "导出中…";
+        try {
+          const res = await api.export_promise_audit_report("md", 200, "all");
+          if (fb) fb.textContent = (res && res.message) || (res && res.ok ? "导出成功" : "导出失败");
+          await loadAuditLogs();
+        } catch (_e) {
+          if (fb) fb.textContent = "导出失败";
+        } finally {
+          btnAuditExport.disabled = false;
+        }
       });
     }
     if (btnRefresh) {
