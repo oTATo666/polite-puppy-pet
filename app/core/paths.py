@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -110,3 +111,27 @@ def db_path(data_dir: Path | str | None = None) -> Path:
 
 def config_path(data_dir: Path | str | None = None) -> Path:
     return data_path("config.json", data_dir=data_dir)
+
+
+def migrate_missing_files(src_dir: Path | str, dst_dir: Path | str) -> dict[str, int]:
+    """首次从旧数据目录迁移时仅复制缺失文件，绝不覆盖目标目录已有数据。"""
+    src = Path(src_dir).expanduser().resolve()
+    dst = _reject_internal(Path(dst_dir).expanduser().resolve())
+    copied = 0
+    skipped = 0
+    if not src.is_dir() or src == dst:
+        return {"copied": 0, "skipped": 0}
+    dst.mkdir(parents=True, exist_ok=True)
+    for item in sorted(src.rglob("*")):
+        rel = item.relative_to(src)
+        target = dst / rel
+        if item.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        if target.exists():
+            skipped += 1
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, target)
+        copied += 1
+    return {"copied": copied, "skipped": skipped}
