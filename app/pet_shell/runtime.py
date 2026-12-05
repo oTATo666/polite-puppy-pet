@@ -109,6 +109,7 @@ ALLOWED_BRIDGE_METHODS: frozenset[str] = frozenset({
     "get_promise_audit_logs",
     "export_promise_audit_report",
     "pet_bark",
+    "voice_metrics",
     "hub_status",
     "hub_refresh",
     "hub_set_status_api_enabled",

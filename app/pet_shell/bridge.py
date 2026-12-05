@@ -678,6 +678,10 @@ class PetBridge:
         """0ms 播放外置 user_data/voices/profiles/小狗/ 的真小狗原声短句（遵循静音开关）。"""
         return self.voice.play_pet_click(bucket=str(bucket or "click"))
 
+    def voice_metrics(self) -> dict[str, Any]:
+        """返回非敏感语音预热耗时与高频短句缓存命中指标（AG-7）。"""
+        return {"ok": True, "metrics": self.voice.metrics()}
+
     # ---------- M6 外置曲库播放（user_data/songs/，零重依赖） ----------
     def list_songs(self) -> dict[str, Any]:
         return self.audio.status()

@@ -264,8 +264,16 @@ class LegacyV29Host:
             mod = self._mod
             if hasattr(mod, "launch_clone_service"):
                 def _bg_launch() -> None:
+                    import time as _time
+                    t0 = _time.perf_counter()
                     try:
-                        mod.launch_clone_service()
+                        launched = bool(mod.launch_clone_service())
+                        elapsed_ms = round((_time.perf_counter() - t0) * 1000.0, 2)
+                        _LOG.info(
+                            "[ag7-voice] f5_autostart_triggered launched=%s trigger_ms=%.2f",
+                            launched,
+                            elapsed_ms,
+                        )
                     except Exception:  # noqa: BLE001
                         _LOG.debug("后台自动拉起 F5 服务忽略异常", exc_info=True)
                 threading.Thread(target=_bg_launch, name="f5-auto-start", daemon=True).start()
