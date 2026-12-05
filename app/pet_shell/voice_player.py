@@ -9,83 +9,47 @@
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
-import re
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
+
+from app.core.contract import (
+    CONTRACT_C_ACTIVE_FILENAME,
+    CONTRACT_C_DEFAULT_PROFILE,
+    CONTRACT_C_F5_DEGRADE_ORDER,
+    CONTRACT_C_LRU_MAX_ENTRIES,
+    CONTRACT_C_LRU_MIN_ENTRIES,
+    CONTRACT_C_LRU_SUBDIR,
+    CONTRACT_C_MANIFEST_FILENAME,
+    CONTRACT_C_MANIFEST_LINES_KEY,
+    CONTRACT_C_MANIFEST_TEXT_KEY,
+    CONTRACT_C_PHRASE_ALIASES,
+    CONTRACT_C_PROFILES_DIR,
+    CONTRACT_C_VOICES_DIR,
+    contract_normalize_phrase,
+    contract_phrase_cache_filename,
+)
 
 _LOG = logging.getLogger("ppn.voice")
 
-_NORM_RE = re.compile(r"[\s，。！？、；：,.!?;:~～…—\-“”‘’\"'「」『』()（）【】\[\]《》<>·`]+")
-DEFAULT_LRU_MAX_ENTRIES = 200
-
-# 高频交互短句归一化别名映射（招呼 / 点击反馈 / 番茄钟提醒 / 窗口 B 审批与导出反馈）
-# 映射到外置语音包中标准化的短句键或情绪桶，显著提升 0ms 直出命中率
-HIGH_FREQ_PHRASE_ALIASES: dict[str, tuple[str, ...]] = {
-    # 招呼
-    "你好": ("来来", "汪", "嗯"),
-    "你好呀": ("来来", "汪", "嗯"),
-    "嗨": ("来来", "汪", "嗯"),
-    "哈喽": ("来来", "汪", "嗯"),
-    "早上好": ("来来", "好", "嗯"),
-    "晚上好": ("来来", "好", "嗯"),
-    "在吗": ("嗯", "汪", "来来"),
-    "我回来啦": ("来来", "真好", "汪"),
-    # 点击反馈
-    "汪": ("汪",),
-    "汪汪": ("汪",),
-    "咋了": ("咋了",),
-    "怎么啦": ("咋了",),
-    "干嘛": ("咋了", "嗯"),
-    "在呢": ("嗯", "好"),
-    "来啦": ("来来", "好"),
-    # 确认 / 番茄钟提醒
-    "好": ("好", "行", "中"),
-    "好的": ("好", "行", "收到"),
-    "好呀": ("好", "行"),
-    "收到": ("好", "行", "知道了"),
-    "明白": ("知道了", "好"),
-    "知道了": ("知道了", "好"),
-    "行": ("行", "好"),
-    "中": ("中", "中中中", "好"),
-    "中中中": ("中中中", "中", "好"),
-    "开始专注": ("行", "好", "来来"),
-    "番茄钟到啦": ("好", "真好", "拜拜"),
-    "休息一下": ("好", "真好"),
-    "完成了": ("真好", "谢谢", "好"),
-    # 窗口 B 审批与导出反馈
-    "已确认放行": ("好", "行", "中"),
-    "已拒绝": ("不", "别", "没有"),
-    "已拒绝该操作": ("不", "别", "没有"),
-    "已导出": ("真好", "好", "谢谢"),
-    "已导出脱敏报告": ("真好", "好", "谢谢"),
-    "已刷新": ("好", "嗯"),
-    "谢谢": ("谢谢", "真好"),
-    "真好": ("真好", "谢谢"),
-    # 告别
-    "拜拜": ("拜拜",),
-    "再见": ("拜拜",),
-    "晚安": ("拜拜",),
-}
+# 单一来源：app/core/contract 契约 C（短句归一化 / 高频别名 / 外置 LRU 缓存 / 降级链路）
+DEFAULT_LRU_MAX_ENTRIES = CONTRACT_C_LRU_MAX_ENTRIES
+HIGH_FREQ_PHRASE_ALIASES: Mapping[str, tuple[str, ...]] = CONTRACT_C_PHRASE_ALIASES
+F5_DEGRADE_ORDER: tuple[str, ...] = CONTRACT_C_F5_DEGRADE_ORDER
 
 
 def normalize_phrase(text: Any) -> str:
-    """标准化短句归一化键：去首尾空白、标点变体、引号与省略号，ASCII 小写。"""
-    raw = str(text or "").strip()
-    if not raw:
-        return ""
-    return _NORM_RE.sub("", raw).lower()
+    """标准化短句归一化键（委托契约 C 单源实现）。"""
+    return contract_normalize_phrase(text)
 
 
 def _phrase_cache_filename(norm_key: str) -> str:
-    digest = hashlib.sha256(norm_key.encode("utf-8")).hexdigest()[:16]
-    return f"lru_{digest}.wav"
+    return contract_phrase_cache_filename(norm_key)
 
 
 class VoicePlayer:
@@ -95,15 +59,15 @@ class VoicePlayer:
         self,
         data_dir: Path | str,
         *,
-        profile_name: str = "小狗",
+        profile_name: str = CONTRACT_C_DEFAULT_PROFILE,
         muted: bool = False,
         lru_max_entries: int = DEFAULT_LRU_MAX_ENTRIES,
     ) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
-        self.profile_name = str(profile_name or "小狗")
+        self.profile_name = str(profile_name or CONTRACT_C_DEFAULT_PROFILE)
         self.voice_dir = self._resolve_voice_dir()
-        self.lru_dir = self.data_dir / ".voice_cache" / "phrase_lru"
-        self.lru_max_entries = max(10, int(lru_max_entries))
+        self.lru_dir = self.data_dir / CONTRACT_C_LRU_SUBDIR
+        self.lru_max_entries = max(CONTRACT_C_LRU_MIN_ENTRIES, int(lru_max_entries))
         self.muted = bool(muted)
         self.texts: dict[str, Path] = {}
         self.lines: dict[str, list[Path]] = {}
@@ -128,9 +92,9 @@ class VoicePlayer:
 
     def _resolve_voice_dir(self) -> Path:
         """优先读取 voices/active.json -> profiles/<id>/，其次 profiles/<name>/，最后兼容 voices/<name>/。"""
-        vroot = self.data_dir / "voices"
+        vroot = self.data_dir / CONTRACT_C_VOICES_DIR
         active_id = self.profile_name
-        active_file = vroot / "active.json"
+        active_file = vroot / CONTRACT_C_ACTIVE_FILENAME
         if active_file.is_file():
             try:
                 data = json.loads(active_file.read_text(encoding="utf-8"))
@@ -139,14 +103,14 @@ class VoicePlayer:
             except (OSError, ValueError):
                 pass
         for cand in (
-            vroot / "profiles" / active_id,
-            vroot / "profiles" / self.profile_name,
+            vroot / CONTRACT_C_PROFILES_DIR / active_id,
+            vroot / CONTRACT_C_PROFILES_DIR / self.profile_name,
             vroot / active_id,
             vroot / self.profile_name,
         ):
-            if (cand / "manifest.json").is_file() or cand.is_dir():
+            if (cand / CONTRACT_C_MANIFEST_FILENAME).is_file() or cand.is_dir():
                 return cand
-        return vroot / "profiles" / self.profile_name
+        return vroot / CONTRACT_C_PROFILES_DIR / self.profile_name
 
     def reload(self) -> None:
         with self._lock:
@@ -159,7 +123,7 @@ class VoicePlayer:
             chat_cand = self.voice_dir / "chat.wav"
             if chat_cand.is_file():
                 self.chat_wav = chat_cand
-            manifest = self.voice_dir / "manifest.json"
+            manifest = self.voice_dir / CONTRACT_C_MANIFEST_FILENAME
             if not manifest.is_file():
                 return
             try:
@@ -168,7 +132,7 @@ class VoicePlayer:
                 return
             if not isinstance(data, dict):
                 return
-            raw_texts = data.get("texts")
+            raw_texts = data.get(CONTRACT_C_MANIFEST_TEXT_KEY)
             if isinstance(raw_texts, dict):
                 for phrase, filename in raw_texts.items():
                     if not isinstance(phrase, str) or not isinstance(filename, str):
@@ -178,7 +142,7 @@ class VoicePlayer:
                         norm = normalize_phrase(phrase)
                         if norm:
                             self.texts[norm] = wav
-            raw_lines = data.get("lines")
+            raw_lines = data.get(CONTRACT_C_MANIFEST_LINES_KEY)
             if isinstance(raw_lines, dict):
                 for bucket, items in raw_lines.items():
                     if not isinstance(bucket, str) or not isinstance(items, list):

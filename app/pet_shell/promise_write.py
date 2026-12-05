@@ -21,6 +21,24 @@ import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
+from app.core.contract import (
+    CONTRACT_D_CONFIRM_ID_PATTERN,
+    CONTRACT_D_DEDUPE_WINDOW_S,
+    CONTRACT_D_DEFAULT_BASE_URL,
+    CONTRACT_D_DEFAULT_CORE_PORT,
+    CONTRACT_D_IDEMPOTENCY_HEADER,
+    CONTRACT_D_IDEMPOTENCY_KEY_PATTERN,
+    CONTRACT_D_MAX_RESPONSE_BYTES,
+    CONTRACT_D_MAX_TEXT_CHARS,
+    CONTRACT_D_PET_TOKEN_HEADER,
+    CONTRACT_D_WRITE_DECISIONS,
+    CONTRACT_D_WRITE_LOOPBACK_HOSTS,
+    CONTRACT_D_WRITE_SOURCE,
+    contract_apply_redaction,
+    contract_is_sensitive_key,
+    contract_redact_bare_headers,
+    contract_strip_control_chars,
+)
 from app.core.logging_setup import redact
 from app.promise_bridge.audit_log import (
     PromiseWriteAuditLog,
@@ -34,38 +52,22 @@ from app.promise_bridge.reconciler import (
     PromiseWriteReconciler,
 )
 
-PROMISE_PET_TOKEN_HEADER = "X-Pet-Token"
-PROMISE_IDEMPOTENCY_HEADER = "X-Idempotency-Key"
-DEFAULT_CORE_URL = "http://127.0.0.1:7100"
+# 单一来源：app/core/contract 契约 D（鉴权头 / 幂等头 / 回环白名单 / 决策枚举 / 上限 / ID 格式）
+PROMISE_PET_TOKEN_HEADER = CONTRACT_D_PET_TOKEN_HEADER
+PROMISE_IDEMPOTENCY_HEADER = CONTRACT_D_IDEMPOTENCY_HEADER
+DEFAULT_CORE_URL = CONTRACT_D_DEFAULT_BASE_URL
 
-ALLOWED_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
-ALLOWED_DECISIONS: frozenset[str] = frozenset({"approve", "reject"})
+ALLOWED_LOOPBACK_HOSTS: frozenset[str] = CONTRACT_D_WRITE_LOOPBACK_HOSTS
+ALLOWED_DECISIONS: frozenset[str] = CONTRACT_D_WRITE_DECISIONS
 
-CONFIRM_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{2,64}$")
-IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{8,128}$")
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+CONFIRM_ID_RE = re.compile(CONTRACT_D_CONFIRM_ID_PATTERN)
+IDEMPOTENCY_KEY_RE = re.compile(CONTRACT_D_IDEMPOTENCY_KEY_PATTERN)
 
-MAX_REASON_CHARS = 200
-MAX_RESPONSE_BYTES = 256 * 1024
+MAX_REASON_CHARS = CONTRACT_D_MAX_TEXT_CHARS
+MAX_RESPONSE_BYTES = CONTRACT_D_MAX_RESPONSE_BYTES
 DEFAULT_CONNECT_TIMEOUT_S = 1.5
 DEFAULT_READ_TIMEOUT_S = 8.0
-DEFAULT_DEDUPE_WINDOW_S = 5.0
-
-_CONN_STR_RE = re.compile(
-    r"(?:rustdesk|moonlight|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|mssql|sqlite)://[^\s\"'<>]+",
-    re.I,
-)
-_EXTRA_SECRET_RE = re.compile(
-    r"(?:x-mobile-token|x-pet-token|x-puppy-token)\s*[=:]?\s*\S*",
-    re.I,
-)
-# 拆串写法避免触发源码路径卫生扫描
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:[\\/]" + r"Us" + r"ers[\\/][^\s\"'<>|,;]+", re.I)
-_UNIX_HOME_PATH_RE = re.compile(r"/(?:home|Us" + r"ers)/[^\s\"'<>|,;]+", re.I)
-_SENSITIVE_JSON_KEY_RE = re.compile(
-    r"token|pass|pwd|secret|auth|api_?key|conn|cred|cookie|private_?key|authorization",
-    re.I,
-)
+DEFAULT_DEDUPE_WINDOW_S = CONTRACT_D_DEDUPE_WINDOW_S
 
 
 class PromiseWriteHostError(ValueError):
@@ -87,7 +89,7 @@ def validate_loopback_core_url(base_url: str) -> tuple[str, int, str]:
     if parts.username or parts.password:
         raise PromiseWriteHostError("回环地址禁止携带内嵌凭据")
     try:
-        port = parts.port or 7100
+        port = parts.port or CONTRACT_D_DEFAULT_CORE_PORT
     except ValueError as exc:
         raise PromiseWriteHostError("非法端口号") from exc
     if not (1 <= port <= 65535):
@@ -104,18 +106,16 @@ def get_pet_token(explicit_token: str | None = None) -> str:
 
 
 def sanitize_write_text(value: Any, *, max_chars: int = MAX_REASON_CHARS) -> str:
-    """清洗出入站文本：脱敏密码/Token/连接串/本机用户绝对路径、去控制符并截断至 ≤200 字。"""
+    """清洗出入站文本：按契约 E 统一脱敏（连接串 / 本机路径 / 凭据），去控制符并截断。"""
     if value is None:
         return ""
-    s = _CTRL_RE.sub("", str(value))
+    s = contract_strip_control_chars(value)
     s = re.sub(r"\s+", " ", s).strip()
     if not s:
         return ""
-    s = _CONN_STR_RE.sub("[REDACTED_URI]", s)
-    s = _WIN_USER_PATH_RE.sub("<local-path>", s)
-    s = _UNIX_HOME_PATH_RE.sub("<local-path>", s)
+    s = contract_apply_redaction(s)
     s = redact(s)
-    s = _EXTRA_SECRET_RE.sub("[REDACTED]", s)
+    s = contract_redact_bare_headers(s)
     s = re.sub(r"\s+", " ", s).strip()
     if len(s) > max_chars:
         return s[: max_chars - 1] + "…"
@@ -129,7 +129,7 @@ def sanitize_json_payload(obj: Any, *, max_keys: int = 16, max_val_len: int = MA
     out: dict[str, Any] = {}
     for k, v in obj.items():
         ks = str(k or "").strip()
-        if not ks or _SENSITIVE_JSON_KEY_RE.search(ks):
+        if not ks or contract_is_sensitive_key(ks):
             continue
         if isinstance(v, (bool, int, float)):
             out[ks] = v
@@ -300,7 +300,7 @@ class PromiseWriteController:
             "decision": dec,
             "reason": clean_reason,
             "idempotency_key": idem_key,
-            "source": "pet.desktop.ag4b",
+            "source": CONTRACT_D_WRITE_SOURCE,
         }
         payload_sha256 = compute_payload_sha256(payload)
         summary_text = sanitize_audit_text(

@@ -1,0 +1,763 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "x-contract-version": "ag8.v2",
+  "x-contract-fingerprint": "f5c13a9aca966f775af612fbf68dee12930ca7040c05b1066794f741171735ea",
+  "x-contract-payload": {
+    "contract_version": "ag8.v2",
+    "a": {
+      "pet_name": "小狗千逐",
+      "role_ids": [
+        "academy",
+        "miko",
+        "slugger"
+      ],
+      "default_role": "academy",
+      "local_only_role": "slugger",
+      "states": [
+        "idle",
+        "working"
+      ],
+      "bubble_separator": "||",
+      "max_bubbles": 3,
+      "persona_boundaries": {
+        "slugger_cloud_allowed": false,
+        "send_memory_to_cloud": false,
+        "redact_paths": true,
+        "show_cloud_badge": true,
+        "promise_data_in_prompt": false,
+        "chat_body_local_only": true
+      },
+      "forms": [
+        {
+          "role_id": "academy",
+          "display_name": "时迁",
+          "tier": "cloud",
+          "cloud_allowed": true,
+          "allowed_tools": [
+            "fs_read",
+            "fs_list",
+            "calc",
+            "time_now",
+            "note_list",
+            "mem_search",
+            "mem_stats",
+            "tri_mem_recall",
+            "tri_persona_profile"
+          ],
+          "allowed_skills": [
+            "mcp_time_convert",
+            "mcp_fetch_web",
+            "file_organizer",
+            "office_docs",
+            "superpowers_plan",
+            "agent_browser"
+          ],
+          "write_scope": [
+            "outputs/"
+          ],
+          "memory": {
+            "allow_kinds": [
+              "doc_summary",
+              "writing_pref",
+              "task_result"
+            ],
+            "topk": 3,
+            "max_items": 2000
+          },
+          "max_reply_chars": 120
+        },
+        {
+          "role_id": "miko",
+          "display_name": "玖曦",
+          "tier": "local",
+          "cloud_allowed": true,
+          "allowed_tools": [
+            "pc_sys_info",
+            "fs_read",
+            "fs_list",
+            "mem_stats",
+            "tri_mem_stats"
+          ],
+          "allowed_skills": [
+            "pc_health_check",
+            "mcp_time_convert",
+            "mcp_fetch_web",
+            "file_organizer",
+            "office_docs",
+            "superpowers_plan",
+            "agent_browser"
+          ],
+          "write_scope": [],
+          "memory": {
+            "allow_kinds": [
+              "pitfall",
+              "refusal",
+              "constraint"
+            ],
+            "topk": 3,
+            "max_items": 2000
+          },
+          "max_reply_chars": 60
+        },
+        {
+          "role_id": "slugger",
+          "display_name": "妙然",
+          "tier": "local",
+          "cloud_allowed": false,
+          "allowed_tools": [
+            "pc_sys_info",
+            "pc_volume",
+            "pc_screenshot",
+            "pc_open_app",
+            "pc_open_url",
+            "pc_open_path",
+            "pc_clipboard_read",
+            "remind_set",
+            "remind_list",
+            "remind_cancel",
+            "note_add",
+            "mem_stats",
+            "time_now"
+          ],
+          "allowed_skills": [
+            "pc_health_check",
+            "quick_desk_capture",
+            "mcp_time_convert",
+            "file_organizer",
+            "office_docs",
+            "superpowers_plan"
+          ],
+          "write_scope": [],
+          "memory": {
+            "allow_kinds": [
+              "routine",
+              "preference",
+              "task_result"
+            ],
+            "topk": 2,
+            "max_items": 2000
+          },
+          "max_reply_chars": 40
+        }
+      ]
+    },
+    "b": {
+      "schema_version": "v1",
+      "schema_version_pattern": "^v\\d+(?:\\.\\d+)*$",
+      "default_kind": "task_result",
+      "kinds": [
+        "episode",
+        "fact",
+        "relation",
+        "preference",
+        "constraint",
+        "task_result",
+        "doc_summary",
+        "writing_pref",
+        "routine",
+        "pitfall",
+        "refusal",
+        "lesson",
+        "chat_snippet",
+        "chitchat",
+        "user_correction",
+        "risk_rule",
+        "user_pref"
+      ],
+      "required_fields": [
+        "ts",
+        "topic",
+        "note",
+        "kind"
+      ],
+      "derived_fields": [
+        "dedupe_key"
+      ],
+      "optional_fields": [
+        "id",
+        "importance",
+        "access_count",
+        "last_access_ts",
+        "schema_version"
+      ],
+      "timestamp_field": "ts",
+      "dedupe_separator": "\u0000",
+      "document_keys": [
+        "items",
+        "memories",
+        "entries",
+        "records"
+      ],
+      "default_importance": 0.5,
+      "min_importance": 0.05,
+      "max_importance": 1.0
+    },
+    "c": {
+      "normalize_pattern": "[\\s，。！？、；：,.!?;:~～…—\\-“”‘’\\\"'「」『』()（）【】\\[\\]《》<>·`]+",
+      "voices_dir": "voices",
+      "profiles_dir": "profiles",
+      "active_filename": "active.json",
+      "manifest_filename": "manifest.json",
+      "manifest_text_key": "texts",
+      "manifest_lines_key": "lines",
+      "default_profile": "小狗",
+      "lru_max_entries": 200,
+      "lru_min_entries": 10,
+      "lru_subdir": ".voice_cache/phrase_lru",
+      "lru_filename_prefix": "lru_",
+      "lru_filename_suffix": ".wav",
+      "lru_digest_chars": 16,
+      "hit_kinds": [
+        "phrase_bank",
+        "lru_cache",
+        "async_synth",
+        "degraded_click",
+        "muted",
+        "miss",
+        "empty"
+      ],
+      "f5_degrade_order": [
+        "phrase_bank",
+        "lru_cache",
+        "async_synth",
+        "degraded_click"
+      ],
+      "phrase_aliases": {
+        "你好": [
+          "来来",
+          "汪",
+          "嗯"
+        ],
+        "你好呀": [
+          "来来",
+          "汪",
+          "嗯"
+        ],
+        "嗨": [
+          "来来",
+          "汪",
+          "嗯"
+        ],
+        "哈喽": [
+          "来来",
+          "汪",
+          "嗯"
+        ],
+        "早上好": [
+          "来来",
+          "好",
+          "嗯"
+        ],
+        "晚上好": [
+          "来来",
+          "好",
+          "嗯"
+        ],
+        "在吗": [
+          "嗯",
+          "汪",
+          "来来"
+        ],
+        "我回来啦": [
+          "来来",
+          "真好",
+          "汪"
+        ],
+        "汪": [
+          "汪"
+        ],
+        "汪汪": [
+          "汪"
+        ],
+        "咋了": [
+          "咋了"
+        ],
+        "怎么啦": [
+          "咋了"
+        ],
+        "干嘛": [
+          "咋了",
+          "嗯"
+        ],
+        "在呢": [
+          "嗯",
+          "好"
+        ],
+        "来啦": [
+          "来来",
+          "好"
+        ],
+        "好": [
+          "好",
+          "行",
+          "中"
+        ],
+        "好的": [
+          "好",
+          "行",
+          "收到"
+        ],
+        "好呀": [
+          "好",
+          "行"
+        ],
+        "收到": [
+          "好",
+          "行",
+          "知道了"
+        ],
+        "明白": [
+          "知道了",
+          "好"
+        ],
+        "知道了": [
+          "知道了",
+          "好"
+        ],
+        "行": [
+          "行",
+          "好"
+        ],
+        "中": [
+          "中",
+          "中中中",
+          "好"
+        ],
+        "中中中": [
+          "中中中",
+          "中",
+          "好"
+        ],
+        "开始专注": [
+          "行",
+          "好",
+          "来来"
+        ],
+        "番茄钟到啦": [
+          "好",
+          "真好",
+          "拜拜"
+        ],
+        "休息一下": [
+          "好",
+          "真好"
+        ],
+        "完成了": [
+          "真好",
+          "谢谢",
+          "好"
+        ],
+        "已确认放行": [
+          "好",
+          "行",
+          "中"
+        ],
+        "已拒绝": [
+          "不",
+          "别",
+          "没有"
+        ],
+        "已拒绝该操作": [
+          "不",
+          "别",
+          "没有"
+        ],
+        "已导出": [
+          "真好",
+          "好",
+          "谢谢"
+        ],
+        "已导出脱敏报告": [
+          "真好",
+          "好",
+          "谢谢"
+        ],
+        "已刷新": [
+          "好",
+          "嗯"
+        ],
+        "谢谢": [
+          "谢谢",
+          "真好"
+        ],
+        "真好": [
+          "真好",
+          "谢谢"
+        ],
+        "拜拜": [
+          "拜拜"
+        ],
+        "再见": [
+          "拜拜"
+        ],
+        "晚安": [
+          "拜拜"
+        ]
+      }
+    },
+    "d": {
+      "primary_host": "127.0.0.1",
+      "readonly_loopback_hosts": [
+        "127.0.0.1",
+        "localhost"
+      ],
+      "write_loopback_hosts": [
+        "127.0.0.1",
+        "::1",
+        "localhost"
+      ],
+      "pet_token_header": "X-Pet-Token",
+      "idempotency_header": "X-Idempotency-Key",
+      "default_core_port": 7100,
+      "default_base_url": "http://127.0.0.1:7100",
+      "max_response_bytes": 262144,
+      "max_text_chars": 200,
+      "max_list_items": 50,
+      "confirm_id_pattern": "^[A-Za-z0-9_\\-]{2,64}$",
+      "idempotency_key_pattern": "^[A-Za-z0-9_\\-]{8,128}$",
+      "dedupe_window_s": 5.0,
+      "write_source": "pet.desktop.ag4b",
+      "readonly_paths": [
+        "/api/quota/codex-bar",
+        "/api/quota/preferences",
+        "/api/r2/pending-cards",
+        "/api/tasks/live-analysis",
+        "/api/v3/snapshot",
+        "/healthz"
+      ],
+      "write_envelope_fields": [
+        "confirm_id",
+        "decision",
+        "reason",
+        "idempotency_key"
+      ],
+      "write_decisions": [
+        "approve",
+        "reject"
+      ],
+      "ag4c_schema_version": "ag4c.v1",
+      "ag4c_genesis_hash": "GENESIS",
+      "ag4c_fields": [
+        "schema_version",
+        "ts_utc",
+        "event_id",
+        "request_id",
+        "idempotency_key",
+        "action",
+        "stage",
+        "status",
+        "actor",
+        "payload_sha256",
+        "action_summary",
+        "latency_ms",
+        "error_code",
+        "rollback_hint",
+        "prev_hash"
+      ],
+      "audit_stages": [
+        "approval",
+        "execute",
+        "export",
+        "reconcile"
+      ],
+      "audit_statuses": [
+        "approved",
+        "committed",
+        "failed",
+        "reconciled_committed",
+        "reconciled_not_applied",
+        "rejected",
+        "rollback_required",
+        "timeout"
+      ],
+      "audit_actors": [
+        "human_ui",
+        "system_reconciler"
+      ],
+      "anomaly_statuses": [
+        "failed",
+        "rollback_required",
+        "timeout"
+      ]
+    },
+    "e": {
+      "local_path_token": "<LOCAL_PATH_REDACTED>",
+      "redacted_token": "[REDACTED]",
+      "key_redacted_token": "[KEY_REDACTED]",
+      "sensitive_key_pattern": "token|pass|pwd|secret|auth|api_?key|authorization|cookie|cred|private_?key|conn",
+      "sensitive_key_names": [
+        "token",
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "auth",
+        "api_key",
+        "apikey",
+        "authorization",
+        "cookie",
+        "cred",
+        "credential",
+        "private_key",
+        "conn",
+        "connection",
+        "x-pet-token",
+        "x-mobile-token",
+        "x-puppy-token"
+      ],
+      "control_char_pattern": "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]",
+      "conn_uri_pattern": "(?:rustdesk|moonlight|postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis|amqp|mssql|sqlite)://[^\\s\\\"'<>]+",
+      "win_abs_path_pattern": "[A-Za-z]:[\\\\/][^\\s\\\"'<>|,;]+",
+      "unc_path_pattern": "\\\\\\\\[A-Za-z0-9._-]+\\\\[^\\s\\\"'<>|,;]+",
+      "unix_abs_path_pattern": "/(?:home|Users|etc|var|opt|root|tmp)/[^\\s\\\"'<>|,;]+",
+      "bearer_pattern": "\\bBearer\\s+\\S+",
+      "header_secret_pattern": "(?:x-pet-token|x-mobile-token|x-puppy-token|authorization|api[_-]?key|secret|password|passwd|pwd|token)(\\s*[=:]\\s*)(\\\"[^\\\"]*\\\"|'[^']*'|\\S+)",
+      "bare_header_pattern": "\\b(?:x-pet-token|x-mobile-token|x-puppy-token)\\b",
+      "leak_scan_rules": [
+        [
+          "bearer",
+          "\\bBearer\\s+[A-Za-z0-9_\\-\\.=]{4,}"
+        ],
+        [
+          "x_pet_token_val",
+          "x-pet-token\\s*[=:]\\s*(?!\\[REDACTED\\]|\\*\\*\\*)\\S+"
+        ],
+        [
+          "x_mobile_token_val",
+          "x-mobile-token\\s*[=:]\\s*(?!\\[REDACTED\\]|\\*\\*\\*)\\S+"
+        ],
+        [
+          "password_val",
+          "\\b(?:password|passwd|pwd)\\s*[=:]\\s*(?!\\[REDACTED\\]|\\*\\*\\*)\\S+"
+        ],
+        [
+          "api_key_val",
+          "\\b(?:api[_-]?key|secret|authorization)\\s*[=:]\\s*(?!\\[REDACTED\\]|\\*\\*\\*)\\S+"
+        ],
+        [
+          "sk_token",
+          "\\bsk-[A-Za-z0-9_\\-]{8,}"
+        ],
+        [
+          "win_user_path",
+          "[A-Za-z]:[\\\\/]Users[\\\\/]"
+        ],
+        [
+          "unix_home_path",
+          "/(?:home|Users)/[^\\s\\\"'<>|,;]+"
+        ]
+      ],
+      "audit_filename": "promise_write_audit.jsonl",
+      "audit_max_bytes": 5242880,
+      "audit_max_archives": 10,
+      "audit_max_summary_chars": 120,
+      "read_only_default": true,
+      "write_disabled_code": "WRITE_DISABLED"
+    }
+  },
+  "$id": "contract_d.schema.json",
+  "title": "Contract D · 本地桥接信封",
+  "description": "127.0.0.1 回环 + X-Pet-Token、AG-4b 写操作信封、ag4c.v1 审计字段枚举与桥接上限。",
+  "type": "object",
+  "required": [
+    "primary_host",
+    "pet_token_header",
+    "idempotency_header",
+    "default_base_url",
+    "readonly_paths",
+    "write_envelope_fields",
+    "write_decisions",
+    "audit_schema_version",
+    "audit_fields",
+    "audit_stages",
+    "audit_statuses",
+    "audit_actors"
+  ],
+  "properties": {
+    "primary_host": {
+      "type": "string",
+      "const": "127.0.0.1"
+    },
+    "readonly_loopback_hosts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "127.0.0.1",
+          "localhost"
+        ]
+      }
+    },
+    "write_loopback_hosts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "127.0.0.1",
+          "::1",
+          "localhost"
+        ]
+      }
+    },
+    "pet_token_header": {
+      "type": "string",
+      "const": "X-Pet-Token"
+    },
+    "idempotency_header": {
+      "type": "string",
+      "const": "X-Idempotency-Key"
+    },
+    "default_core_port": {
+      "type": "integer",
+      "const": 7100
+    },
+    "default_base_url": {
+      "type": "string",
+      "const": "http://127.0.0.1:7100"
+    },
+    "max_response_bytes": {
+      "type": "integer",
+      "const": 262144
+    },
+    "max_text_chars": {
+      "type": "integer",
+      "const": 200
+    },
+    "max_list_items": {
+      "type": "integer",
+      "const": 50
+    },
+    "confirm_id_pattern": {
+      "type": "string",
+      "const": "^[A-Za-z0-9_\\-]{2,64}$"
+    },
+    "idempotency_key_pattern": {
+      "type": "string",
+      "const": "^[A-Za-z0-9_\\-]{8,128}$"
+    },
+    "dedupe_window_s": {
+      "type": "number",
+      "const": 5.0
+    },
+    "write_source": {
+      "type": "string",
+      "const": "pet.desktop.ag4b"
+    },
+    "readonly_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "/api/quota/codex-bar",
+          "/api/quota/preferences",
+          "/api/r2/pending-cards",
+          "/api/tasks/live-analysis",
+          "/api/v3/snapshot",
+          "/healthz"
+        ]
+      }
+    },
+    "write_envelope_fields": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "confirm_id",
+          "decision",
+          "reason",
+          "idempotency_key"
+        ]
+      }
+    },
+    "write_decisions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "reject"
+        ]
+      }
+    },
+    "audit_schema_version": {
+      "type": "string",
+      "const": "ag4c.v1"
+    },
+    "audit_genesis_hash": {
+      "type": "string",
+      "const": "GENESIS"
+    },
+    "audit_fields": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "schema_version",
+          "ts_utc",
+          "event_id",
+          "request_id",
+          "idempotency_key",
+          "action",
+          "stage",
+          "status",
+          "actor",
+          "payload_sha256",
+          "action_summary",
+          "latency_ms",
+          "error_code",
+          "rollback_hint",
+          "prev_hash"
+        ]
+      }
+    },
+    "audit_stages": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "approval",
+          "execute",
+          "export",
+          "reconcile"
+        ]
+      }
+    },
+    "audit_statuses": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "approved",
+          "committed",
+          "failed",
+          "reconciled_committed",
+          "reconciled_not_applied",
+          "rejected",
+          "rollback_required",
+          "timeout"
+        ]
+      }
+    },
+    "audit_actors": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "human_ui",
+          "system_reconciler"
+        ]
+      }
+    },
+    "anomaly_statuses": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "failed",
+          "rollback_required",
+          "timeout"
+        ]
+      }
+    }
+  }
+}

@@ -6,23 +6,22 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-MAX_TEXT_CHARS = 200
-MAX_LIST_ITEMS = 50
-MAX_RESPONSE_BYTES = 256 * 1024  # 256 KB 硬上限
+from app.core.contract import (
+    CONTRACT_D_MAX_LIST_ITEMS,
+    CONTRACT_D_MAX_RESPONSE_BYTES,
+    CONTRACT_D_MAX_TEXT_CHARS,
+    CONTRACT_D_READONLY_LOOPBACK_HOSTS,
+    CONTRACT_D_READONLY_PATHS,
+    contract_strip_control_chars,
+)
 
-ALLOWED_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost"})
+# 单一来源：app/core/contract 契约 D（只读回环白名单 / 只读路由白名单 / 清洗上限）
+MAX_TEXT_CHARS = CONTRACT_D_MAX_TEXT_CHARS
+MAX_LIST_ITEMS = CONTRACT_D_MAX_LIST_ITEMS
+MAX_RESPONSE_BYTES = CONTRACT_D_MAX_RESPONSE_BYTES  # 256 KB 硬上限
 
-# 仅允许 GET 的只读路由白名单（覆盖 v1.5 既有 4 端点 + /healthz + v3.0 只读快照）
-ALLOWED_READONLY_PATHS: frozenset[str] = frozenset({
-    "/healthz",
-    "/api/r2/pending-cards",
-    "/api/quota/codex-bar",
-    "/api/quota/preferences",
-    "/api/tasks/live-analysis",
-    "/api/v3/snapshot",
-})
-
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+ALLOWED_LOOPBACK_HOSTS: frozenset[str] = CONTRACT_D_READONLY_LOOPBACK_HOSTS
+ALLOWED_READONLY_PATHS: frozenset[str] = CONTRACT_D_READONLY_PATHS
 
 
 class RouteNotAllowedError(ValueError):
@@ -89,7 +88,7 @@ def clean_text(value: Any, *, max_chars: int = MAX_TEXT_CHARS) -> str:
     """清洗控制字符并截断至 ≤200 字，防止恶意超长或控制符注入。"""
     if value is None:
         return ""
-    s = _CTRL_RE.sub("", str(value)).strip()
+    s = contract_strip_control_chars(value).strip()
     if len(s) > max_chars:
         return s[: max_chars - 1] + "…"
     return s

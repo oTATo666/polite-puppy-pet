@@ -19,64 +19,45 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.core.contract import (
+    CONTRACT_D_AG4C_GENESIS_HASH,
+    CONTRACT_D_AG4C_SCHEMA_VERSION,
+    CONTRACT_D_ANOMALY_STATUSES,
+    CONTRACT_D_AUDIT_ACTORS,
+    CONTRACT_D_AUDIT_STAGES,
+    CONTRACT_D_AUDIT_STATUSES,
+    CONTRACT_E_AUDIT_FILENAME,
+    CONTRACT_E_AUDIT_MAX_ARCHIVES,
+    CONTRACT_E_AUDIT_MAX_BYTES,
+    CONTRACT_E_AUDIT_MAX_SUMMARY_CHARS,
+    CONTRACT_E_LOCAL_PATH_TOKEN,
+    CONTRACT_E_REDACTED_TOKEN,
+    contract_apply_redaction,
+    contract_is_sensitive_key,
+    contract_redact_bare_headers,
+    contract_scan_for_sensitive_leaks,
+    contract_strip_control_chars,
+)
 from app.core.logging_setup import redact
 
-SCHEMA_VERSION = "ag4c.v1"
-GENESIS_HASH = "GENESIS"
-AUDIT_FILENAME = "promise_write_audit.jsonl"
-DEFAULT_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
-DEFAULT_MAX_ARCHIVES = 10
-MAX_SUMMARY_CHARS = 120
+# 单一来源：app/core/contract 契约 D/E（ag4c.v1 枚举、审计文件常量与全部脱敏规则）
+SCHEMA_VERSION = CONTRACT_D_AG4C_SCHEMA_VERSION
+GENESIS_HASH = CONTRACT_D_AG4C_GENESIS_HASH
+AUDIT_FILENAME = CONTRACT_E_AUDIT_FILENAME
+DEFAULT_MAX_BYTES = CONTRACT_E_AUDIT_MAX_BYTES
+DEFAULT_MAX_ARCHIVES = CONTRACT_E_AUDIT_MAX_ARCHIVES
+MAX_SUMMARY_CHARS = CONTRACT_E_AUDIT_MAX_SUMMARY_CHARS
 
-LOCAL_PATH_TOKEN = "<LOCAL_PATH_REDACTED>"
-REDACTED_TOKEN = "[REDACTED]"
+LOCAL_PATH_TOKEN = CONTRACT_E_LOCAL_PATH_TOKEN
+REDACTED_TOKEN = CONTRACT_E_REDACTED_TOKEN
 
-ALLOWED_STAGES: frozenset[str] = frozenset({"approval", "execute", "reconcile", "export"})
-ALLOWED_STATUSES: frozenset[str] = frozenset({
-    "approved",
-    "rejected",
-    "committed",
-    "timeout",
-    "failed",
-    "reconciled_committed",
-    "reconciled_not_applied",
-    "rollback_required",
-})
-ALLOWED_ACTORS: frozenset[str] = frozenset({"human_ui", "system_reconciler"})
-ANOMALY_STATUSES: frozenset[str] = frozenset({"timeout", "failed", "rollback_required"})
+ALLOWED_STAGES: frozenset[str] = CONTRACT_D_AUDIT_STAGES
+ALLOWED_STATUSES: frozenset[str] = CONTRACT_D_AUDIT_STATUSES
+ALLOWED_ACTORS: frozenset[str] = CONTRACT_D_AUDIT_ACTORS
+ANOMALY_STATUSES: frozenset[str] = CONTRACT_D_ANOMALY_STATUSES
 
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_SENSITIVE_KEY_RE = re.compile(
-    r"token|pass|pwd|secret|auth|api_?key|authorization|cookie|cred|private_?key|conn",
-    re.I,
-)
-_CONN_URI_RE = re.compile(
-    r"(?:rustdesk|moonlight|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|mssql|sqlite)://[^\s\"'<>]+",
-    re.I,
-)
-_HEADER_SECRET_RE = re.compile(
-    r"(?:x-pet-token|x-mobile-token|x-puppy-token|authorization|api[_-]?key|secret|password|passwd|pwd|token)"
-    r"(\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)",
-    re.I,
-)
-_BARE_HEADER_RE = re.compile(r"\b(?:x-pet-token|x-mobile-token|x-puppy-token)\b", re.I)
-_BEARER_RE = re.compile(r"\bBearer\s+\S+", re.I)
-# 拆串避免触发源码路径卫生检查
-_WIN_ABS_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>|,;]+")
-_UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9._-]+\\[^\s\"'<>|,;]+")
-_UNIX_ABS_PATH_RE = re.compile(r"/(?:home|Us" + r"ers|etc|var|opt|root|tmp)/[^\s\"'<>|,;]+", re.I)
-
-# 二次敏感词扫描规则（用于导出前强制复检，0 泄露）
-_LEAK_SCAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("bearer", re.compile(r"\bBearer\s+[A-Za-z0-9_\-\.=]{4,}", re.I)),
-    ("x_pet_token_val", re.compile(r"x-pet-token\s*[=:]\s*(?!\[REDACTED\]|\*\*\*)\S+", re.I)),
-    ("x_mobile_token_val", re.compile(r"x-mobile-token\s*[=:]\s*(?!\[REDACTED\]|\*\*\*)\S+", re.I)),
-    ("password_val", re.compile(r"\b(?:password|passwd|pwd)\s*[=:]\s*(?!\[REDACTED\]|\*\*\*)\S+", re.I)),
-    ("api_key_val", re.compile(r"\b(?:api[_-]?key|secret|authorization)\s*[=:]\s*(?!\[REDACTED\]|\*\*\*)\S+", re.I)),
-    ("sk_token", re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}")),
-    ("win_user_path", re.compile(r"[A-Za-z]:[\\/]" + r"Us" + r"ers[\\/]", re.I)),
-    ("unix_home_path", re.compile(r"/(?:home|Us" + r"ers)/[^\s\"'<>|,;]+", re.I)),
-)
+# 二次敏感词扫描（契约 E 统一规则，落盘与导出前强制复检，0 泄露）
+scan_for_sensitive_leaks = contract_scan_for_sensitive_leaks
 
 
 def utc_now_ms_iso() -> str:
@@ -99,18 +80,13 @@ def sanitize_audit_text(value: Any, *, max_chars: int = MAX_SUMMARY_CHARS) -> st
     """落盘前强制脱敏清洗：替换路径为 <LOCAL_PATH_REDACTED>、掩码凭据并截断。"""
     if value is None:
         return ""
-    s = _CTRL_RE.sub("", str(value))
+    s = contract_strip_control_chars(value)
     s = re.sub(r"\s+", " ", s).strip()
     if not s:
         return ""
-    s = _CONN_URI_RE.sub(REDACTED_TOKEN, s)
-    s = _WIN_ABS_PATH_RE.sub(LOCAL_PATH_TOKEN, s)
-    s = _UNC_PATH_RE.sub(LOCAL_PATH_TOKEN, s)
-    s = _UNIX_ABS_PATH_RE.sub(LOCAL_PATH_TOKEN, s)
-    s = _BEARER_RE.sub(f"Bearer {REDACTED_TOKEN}", s)
-    s = _HEADER_SECRET_RE.sub(lambda m: f"[KEY_REDACTED]{m.group(1)}{REDACTED_TOKEN}", s)
+    s = contract_apply_redaction(s)
     s = redact(s)
-    s = _BARE_HEADER_RE.sub(REDACTED_TOKEN, s)
+    s = contract_redact_bare_headers(s)
     s = re.sub(r"\s+", " ", s).strip()
     if len(s) > max_chars:
         return s[: max_chars - 1] + "…"
@@ -133,7 +109,7 @@ def sanitize_audit_value(val: Any, *, depth: int = 0) -> Any:
             ks = str(k or "").strip()
             if not ks:
                 continue
-            if _SENSITIVE_KEY_RE.search(ks):
+            if contract_is_sensitive_key(ks):
                 out[ks] = REDACTED_TOKEN
             else:
                 out[ks] = sanitize_audit_value(v, depth=depth + 1)
@@ -141,15 +117,6 @@ def sanitize_audit_value(val: Any, *, depth: int = 0) -> Any:
                 break
         return out
     return sanitize_audit_text(str(val), max_chars=MAX_SUMMARY_CHARS)
-
-
-def scan_for_sensitive_leaks(text: str) -> list[str]:
-    """二次敏感词扫描：命中任何敏感模式返回规则名列表；安全文本返回空列表。"""
-    hits: list[str] = []
-    for name, pat in _LEAK_SCAN_PATTERNS:
-        if pat.search(text):
-            hits.append(name)
-    return hits
 
 
 def _line_sha256(line_text: str) -> str:

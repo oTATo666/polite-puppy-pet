@@ -19,11 +19,18 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlencode, urlsplit
 
+from app.core.contract import (
+    CONTRACT_D_DEFAULT_CORE_PORT,
+    CONTRACT_D_MAX_RESPONSE_BYTES,
+    CONTRACT_D_PET_TOKEN_HEADER,
+    CONTRACT_D_WRITE_LOOPBACK_HOSTS,
+)
 from app.promise_bridge.audit_log import PromiseWriteAuditLog, sanitize_audit_text
 
-PROMISE_PET_TOKEN_HEADER = "X-Pet-Token"
-ALLOWED_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
-MAX_RESPONSE_BYTES = 256 * 1024
+# 单一来源：app/core/contract 契约 D（鉴权头 / 写回环白名单 / 响应上限 / 默认端口）
+PROMISE_PET_TOKEN_HEADER = CONTRACT_D_PET_TOKEN_HEADER
+ALLOWED_LOOPBACK_HOSTS: frozenset[str] = CONTRACT_D_WRITE_LOOPBACK_HOSTS
+MAX_RESPONSE_BYTES = CONTRACT_D_MAX_RESPONSE_BYTES
 
 RECONCILE_STATUS_COMMITTED = "reconciled_committed"
 RECONCILE_STATUS_NOT_APPLIED = "reconciled_not_applied"
@@ -53,7 +60,7 @@ def _validate_loopback(base_url: str) -> tuple[str, int]:
     host = (parts.hostname or "").strip().lower()
     if host not in ALLOWED_LOOPBACK_HOSTS:
         raise ValueError(f"对账仅允许 127.0.0.1/localhost/::1，拒绝：{host!r}")
-    port = parts.port or 7100
+    port = parts.port or CONTRACT_D_DEFAULT_CORE_PORT
     if not (1 <= port <= 65535):
         raise ValueError(f"非法端口：{port}")
     return host, port

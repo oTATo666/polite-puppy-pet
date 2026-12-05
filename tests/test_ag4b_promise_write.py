@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core import config
+from app.core.contract import CONTRACT_E_LOCAL_PATH_TOKEN, CONTRACT_E_REDACTED_TOKEN
 from app.pet_shell.bridge import PetBridge
 from app.pet_shell.promise_write import (
     MAX_REASON_CHARS,
@@ -191,7 +192,11 @@ def test_05_reason_sanitization_and_redaction_before_send():
     cleaned = sanitize_write_text(raw_reason)
     for leaked in ("MySecret123", "abcdefgh12345678", "sk-1234567890abcdef", "rustdesk://", "postgres://", "alice", "bob", "99887766"):
         assert leaked not in cleaned, f"脱敏遗漏：{leaked} -> {cleaned}"
-    assert "<local-path>" in cleaned
+    # 本机路径统一使用契约 E 占位符（已消除 <local-path> / [REDACTED_URI] 双套占位符）
+    assert CONTRACT_E_LOCAL_PATH_TOKEN in cleaned
+    assert "<local-path>" not in cleaned
+    assert "[REDACTED_URI]" not in cleaned
+    assert CONTRACT_E_REDACTED_TOKEN in cleaned
     assert len(sanitize_write_text("A" * 500)) <= MAX_REASON_CHARS
 
     ctrl = PromiseWriteController()

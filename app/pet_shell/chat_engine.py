@@ -20,12 +20,29 @@ from typing import Any, Callable
 
 from app.assistant import events
 from app.core import db, paths
+from app.core.contract import (
+    CONTRACT_A_BUBBLE_SEPARATOR,
+    CONTRACT_A_DEFAULT_ROLE,
+    CONTRACT_A_LOCAL_ONLY_ROLE,
+    CONTRACT_A_MAX_BUBBLES,
+    CONTRACT_A_PERSONA_BOUNDARIES,
+    CONTRACT_B_SCHEMA_VERSION,
+    CONTRACT_B_TIMESTAMP_FIELD,
+)
 from app.core.db import write_tx
 from puppy_agent.core.model_router import ModelRouter, load_model_config, redact_local_paths
 from puppy_agent.core.personality import load_persona, persona_prompt
 
 DEFAULTS_DIR = Path(__file__).resolve().parent / "defaults"
-MAX_BUBBLES = 3
+
+# 单一来源：app/core/contract 契约 A（形态枚举 / 默认形态 / 禁云端形态 / 气泡规则 / 人格边界）
+MAX_BUBBLES = CONTRACT_A_MAX_BUBBLES
+DEFAULT_FORM = CONTRACT_A_DEFAULT_ROLE
+LOCAL_ONLY_FORM = CONTRACT_A_LOCAL_ONLY_ROLE
+
+# 单一来源：app/core/contract 契约 B（本地记忆 schema 版本与时间戳字段名）
+MEMORY_SCHEMA_VERSION = CONTRACT_B_SCHEMA_VERSION
+MEMORY_TIMESTAMP_FIELD = CONTRACT_B_TIMESTAMP_FIELD
 
 # 离线/T0 兜底短句（严格还原千逐极短句风格，部分短句可直接命中 18 条短句语音）
 _OFFLINE_REPLIES: dict[str, list[str]] = {
@@ -53,7 +70,7 @@ BUILTIN_COMMANDS: list[dict[str, str]] = [
 ]
 
 
-def split_bubbles(text: str, *, sep: str = "||", max_bubbles: int = MAX_BUBBLES) -> list[str]:
+def split_bubbles(text: str, *, sep: str = CONTRACT_A_BUBBLE_SEPARATOR, max_bubbles: int = MAX_BUBBLES) -> list[str]:
     """按千逐 `||` 分条规则拆成气泡列表（最多 max_bubbles 条）。"""
     raw = str(text or "").strip()
     if not raw:
@@ -124,9 +141,10 @@ class ChatEngine:
         """强制落地 v2.9 隐私铁律（即使用户改配置也保底不放宽核心约束）。"""
         raw_p = self.agent_raw.get("privacy") if isinstance(self.agent_raw.get("privacy"), dict) else {}
         return {
-            "send_memory_to_cloud": False,  # 铁律：个人记忆永不上云
-            "redact_paths": bool(raw_p.get("redact_paths", True)),
-            "show_cloud_badge": bool(raw_p.get("show_cloud_badge", True)),
+            # 铁律：个人记忆永不上云（契约 A 人格边界常量）
+            "send_memory_to_cloud": bool(CONTRACT_A_PERSONA_BOUNDARIES["send_memory_to_cloud"]),
+            "redact_paths": bool(raw_p.get("redact_paths", CONTRACT_A_PERSONA_BOUNDARIES["redact_paths"])),
+            "show_cloud_badge": bool(raw_p.get("show_cloud_badge", CONTRACT_A_PERSONA_BOUNDARIES["show_cloud_badge"])),
         }
 
     def _load_skills(self) -> list[dict[str, str]]:
@@ -173,7 +191,7 @@ class ChatEngine:
 
     def list_slash_commands(self, form: str | None = None) -> list[dict[str, str]]:
         """返回 `/` 浮层菜单：内置指令 + 当前形态允许的技能。"""
-        allowed = set(self.role_profile(form or "academy").get("allowed_skills") or [])
+        allowed = set(self.role_profile(form or DEFAULT_FORM).get("allowed_skills") or [])
         items = list(BUILTIN_COMMANDS)
         for sk in self.skills:
             if not allowed or sk["id"] in allowed:
@@ -183,10 +201,10 @@ class ChatEngine:
     def role_profile(self, form: str) -> dict[str, Any]:
         prof = self.role_profiles.get(form)
         if not isinstance(prof, dict):
-            prof = self.role_profiles.get("academy") or {}
+            prof = self.role_profiles.get(DEFAULT_FORM) or {}
         out = dict(prof)
         # 红线硬锁：slugger（妙然）形态永远禁止走云端
-        if form == "slugger":
+        if form == LOCAL_ONLY_FORM:
             out["tier"] = "local"
             out["cloud_allowed"] = False
         return out
@@ -240,7 +258,7 @@ class ChatEngine:
         finally:
             conn.close()
 
-    def create_session(self, title: str = "新对话", form: str = "academy") -> dict[str, Any]:
+    def create_session(self, title: str = "新对话", form: str = DEFAULT_FORM) -> dict[str, Any]:
         now = datetime.now().isoformat(timespec="seconds")
         conn = db.init_db(self.db_file)
         try:
@@ -258,8 +276,9 @@ class ChatEngine:
         conn = db.init_db(self.db_file)
         try:
             rows = conn.execute(
-                "SELECT id, session_id, role, form, content, bubbles_json, route, tier, model,"
-                " fallback, latency_ms, ts FROM chat_messages WHERE session_id=? ORDER BY id ASC LIMIT ?",
+                f"SELECT id, session_id, role, form, content, bubbles_json, route, tier, model,"
+                f" fallback, latency_ms, {MEMORY_TIMESTAMP_FIELD} FROM chat_messages"
+                " WHERE session_id=? ORDER BY id ASC LIMIT ?",
                 (int(session_id), int(limit)),
             ).fetchall()
             out = []
@@ -294,12 +313,12 @@ class ChatEngine:
         try:
             with write_tx(conn):
                 conn.execute(
-                    "INSERT INTO chat_messages(session_id, role, form, content, bubbles_json, route, tier, model, fallback, latency_ms, ts)"
+                    f"INSERT INTO chat_messages(session_id, role, form, content, bubbles_json, route, tier, model, fallback, latency_ms, {MEMORY_TIMESTAMP_FIELD})"
                     " VALUES(?, 'user', ?, ?, '[]', 'local', 'user', '', 0, 0, ?)",
                     (session_id, form, user_text, now),
                 )
                 conn.execute(
-                    "INSERT INTO chat_messages(session_id, role, form, content, bubbles_json, route, tier, model, fallback, latency_ms, ts)"
+                    f"INSERT INTO chat_messages(session_id, role, form, content, bubbles_json, route, tier, model, fallback, latency_ms, {MEMORY_TIMESTAMP_FIELD})"
                     " VALUES(?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         session_id,
@@ -372,7 +391,7 @@ class ChatEngine:
         self,
         text: str,
         *,
-        form: str = "academy",
+        form: str = DEFAULT_FORM,
         session_id: int | None = None,
         tier_call_fn: Callable[[str, list, float], Any] | None = None,
     ) -> dict[str, Any]:
@@ -395,7 +414,7 @@ class ChatEngine:
         prefer_tier = str(prof.get("tier") or "local")
         cloud_allowed = bool(prof.get("cloud_allowed", False))
         # 红线双保险：slugger 形态绝不允许云端
-        if form == "slugger":
+        if form == LOCAL_ONLY_FORM:
             prefer_tier = "local"
             cloud_allowed = False
 
