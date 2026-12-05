@@ -43,11 +43,10 @@
         servicesBox.appendChild(makeEl("div", "暂无已配置的平台探测项。", "muted"));
       } else {
         services.forEach((svc) => {
-          const row = makeEl("div", null, "row");
+          const row = makeEl("div", null, "row lg-frosted");
           row.style.justifyContent = "space-between";
           row.style.padding = "8px 10px";
-          row.style.border = "1px solid var(--line)";
-          row.style.borderRadius = "8px";
+          row.style.borderRadius = "12px";
 
           const left = makeEl("div");
           const title = makeEl("div", (svc.name || svc.id || "") + "  (" + (svc.url || "") + ")");
@@ -59,7 +58,7 @@
           const statusBadge = makeEl(
             "span",
             svc.online ? "online" : "offline",
-            "badge " + (svc.online ? "ok" : "warn")
+            "badge lg-optical " + (svc.online ? "ok" : "warn")
           );
           row.appendChild(left);
           row.appendChild(statusBadge);
@@ -124,7 +123,7 @@
       online: "在线（只读感知中）",
       degraded: "在线（降级宽容模式）",
     };
-    badge.className = "badge " + (state === "online" ? "ok" : "warn");
+    badge.className = "badge lg-optical " + (state === "online" ? "ok" : "warn");
     badge.textContent = stateTextMap[state] || state;
 
     const snap = st && st.snapshot;
@@ -151,7 +150,7 @@
       approvalsBox.appendChild(makeEl("div", "暂无待审批卡片。", "muted"));
     } else {
       cards.forEach((c) => {
-        const row = makeEl("div", null, "card");
+        const row = makeEl("div", null, "card lg-frosted");
         row.style.marginBottom = "8px";
         row.style.padding = "10px 12px";
         row.appendChild(makeEl("div", "[" + (c.risk_label || "R2") + "] " + (c.action || "") + " · " + (c.target_display || "")));
@@ -182,7 +181,7 @@
     const statusEl = document.getElementById("promise-write-status");
     if (!statusEl) return;
     statusEl.textContent = String(text || "");
-    statusEl.style.color = isErr ? "#c62828" : "";
+    statusEl.style.color = isErr ? "var(--err-text)" : "";
   }
 
   function closeConfirmModal() {
@@ -240,7 +239,7 @@
 
     const unlocked = Boolean(ws && ws.promise_write_enabled);
     chk.checked = unlocked;
-    badge.className = "badge " + (unlocked ? "ok" : "warn");
+    badge.className = "badge lg-optical " + (unlocked ? "ok" : "warn");
     badge.textContent = unlocked ? "已解锁（二次确认）" : "已锁定";
     modeEl.textContent = unlocked
       ? ("已解锁受控写操作 ｜ 目标：" + ((ws && ws.base_url) || "http://127.0.0.1:7100") + ((ws && ws.online) ? "（在线）" : "（离线）"))
@@ -270,7 +269,7 @@
     }
 
     cards.forEach((c) => {
-      const cardEl = makeEl("div", null, "card");
+      const cardEl = makeEl("div", null, "card lg-frosted");
       cardEl.style.marginBottom = "0";
       cardEl.style.padding = "10px 12px";
 
@@ -351,11 +350,12 @@
     const latest = String((data && data.latest_status) || "none");
     if (latestEl) {
       latestEl.textContent = "最近：" + (latest === "none" ? "暂无" : latest);
-      latestEl.className = "badge " + ((latest === "committed" || latest === "reconciled_committed" || latest === "approved") ? "ok" : "warn");
+      latestEl.className = "badge lg-optical " + ((latest === "committed" || latest === "reconciled_committed" || latest === "approved") ? "ok" : "warn");
+      latestEl.setAttribute("data-status", latest);
     }
     if (anomEl) {
       anomEl.textContent = "异常 " + String(anom);
-      anomEl.className = "badge " + (anom > 0 ? "warn" : "ok");
+      anomEl.className = "badge lg-optical " + (anom > 0 ? "warn" : "ok");
     }
 
     listEl.replaceChildren();
@@ -367,11 +367,11 @@
     items.forEach((rec) => {
       const st = String(rec.status || "");
       const isAlert = (st === "timeout" || st === "rollback_required" || st === "failed");
-      const row = makeEl("div", null, "row");
+      const row = makeEl("div", null, "row lg-frosted");
       row.style.justifyContent = "space-between";
-      row.style.padding = "6px 10px";
-      row.style.border = "1px solid var(--line)";
-      row.style.borderRadius = "8px";
+      row.style.padding = "8px 12px";
+      row.style.borderRadius = "12px";
+      row.setAttribute("data-status", st);
       if (st === "timeout" || st === "rollback_required") {
         row.style.cursor = "pointer";
         row.title = "点击查看回滚提示";
@@ -390,7 +390,8 @@
       left.appendChild(line1);
       if (rec.action_summary) left.appendChild(line2);
 
-      const badge = makeEl("span", st, "badge " + (isAlert ? "warn" : "ok"));
+      const badge = makeEl("span", st, "badge lg-optical " + (isAlert ? "warn" : "ok"));
+      badge.setAttribute("data-status", st);
       row.appendChild(left);
       row.appendChild(badge);
       listEl.appendChild(row);

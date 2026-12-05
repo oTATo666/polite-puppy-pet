@@ -3,11 +3,18 @@
 <head>
 <meta charset="utf-8" />
 <title>礼貌小狗</title>
+<link rel="stylesheet" href="liquid_glass.css" />
 <style>
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
     overflow: hidden; background: transparent !important;
     user-select: none; font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  }
+  .lg-defs { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+  /* 光學折射：僅折射背景層，文字永不被位移（url() 於本文件內解析，指向下方內嵌 SVG 濾鏡） */
+  .lg-optical {
+    -webkit-backdrop-filter: url(#lg-refract) blur(16px) saturate(180%);
+    backdrop-filter: url(#lg-refract) blur(16px) saturate(180%);
   }
   #stage {
     position: relative; width: 100vw; height: 100vh;
@@ -15,6 +22,18 @@
     display: flex; align-items: center; justify-content: center;
     background: transparent;
   }
+  /* 角色身後的極柔和徑向光暈：邊緣完全透明，絕不遮住使用者桌面 */
+  #pet-glow {
+    position: absolute; inset: 14%; border-radius: 50%;
+    pointer-events: none; z-index: 0;
+    background: radial-gradient(circle at 50% 56%, var(--pet-glow, rgba(96, 220, 180, 0.22)) 0%, rgba(255, 255, 255, 0) 62%);
+    filter: blur(14px);
+    opacity: 0.85;
+    transition: background 0.45s ease, opacity 0.45s ease;
+  }
+  #stage[data-form="academy"] { --pet-glow: rgba(72, 214, 160, 0.22); }
+  #stage[data-form="miko"] { --pet-glow: rgba(255, 142, 178, 0.22); }
+  #stage[data-form="slugger"] { --pet-glow: rgba(255, 186, 120, 0.22); }
   #stage.drag-over {
     outline: 3px dashed rgba(68, 185, 120, 0.9);
     outline-offset: -6px;
@@ -22,6 +41,7 @@
   }
   #pet-img {
     display: none;
+    position: relative; z-index: 1;
     width: 100%; height: 100%;
     max-width: 100%; max-height: 100%;
     object-fit: contain;
@@ -52,23 +72,26 @@
   }
   #fallback-badge {
     display: block;
-    padding: 10px 12px; border-radius: 14px;
-    background: rgba(255, 255, 255, 0.94); color: #1f2937;
-    border: 1px solid rgba(27, 95, 209, 0.25);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+    position: relative; z-index: 1;
+    padding: 10px 12px; border-radius: 16px;
+    background: rgba(18, 22, 38, 0.66); color: #eef2ff;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 10px 26px rgba(6, 10, 24, 0.34);
+    backdrop-filter: blur(18px) saturate(150%); -webkit-backdrop-filter: blur(18px) saturate(150%);
     font-size: 12px; line-height: 1.45; text-align: center;
     cursor: grab;
   }
   #bubble {
     position: fixed; top: 4px; left: 50%; transform: translateX(-50%) translateY(-4px);
-    max-width: 90vw; padding: 4px 10px; border-radius: 999px;
-    background: rgba(24, 28, 38, 0.78); color: #f8fafc;
+    max-width: 90vw; padding: 4px 12px; border-radius: 999px;
+    background: rgba(24, 28, 38, 0.58); color: #f8fafc;
     border: 1px solid rgba(255, 255, 255, 0.22);
     backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: url(#lg-refract) blur(8px) saturate(170%);
     font-size: 11px; line-height: 1.35; letter-spacing: 0.01em;
-    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.28);
+    box-shadow: 0 8px 22px rgba(6, 10, 24, 0.30);
     opacity: 0; pointer-events: none;
-    transition: opacity 0.18s ease, transform 0.18s ease;
+    transition: opacity 0.18s ease, transform 0.34s cubic-bezier(0.22, 1.32, 0.36, 1);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     z-index: 20;
   }
@@ -76,37 +99,61 @@
   #ctx-menu {
     position: fixed; display: none; min-width: 152px; max-width: calc(100vw - 8px);
     max-height: calc(100vh - 8px); overflow-y: auto;
-    background: rgba(255, 255, 255, 0.98); color: #222;
-    border: 1px solid rgba(0, 0, 0, 0.14); border-radius: 9px;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+    background: rgba(18, 22, 38, 0.72); color: #eef2ff;
+    border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 12px;
+    box-shadow: 0 14px 34px rgba(6, 10, 24, 0.42);
     padding: 3px 0; font-size: 11.5px; line-height: 1.25; z-index: 30;
     box-sizing: border-box;
   }
   .menu-item {
     padding: 4px 10px; cursor: pointer; display: flex; justify-content: space-between; align-items: center;
     white-space: nowrap;
+    transition: background-color 0.18s ease, color 0.18s ease;
   }
-  .menu-item:hover { background: #eef4ff; color: #1b5fd1; }
-  .menu-sep { height: 1px; background: #e8eaed; margin: 2px 0; }
+  .menu-item:hover { background: rgba(255, 255, 255, 0.14); color: #ffffff; }
+  .menu-sep { height: 1px; background: rgba(255, 255, 255, 0.14); margin: 2px 6px; }
   .form-row {
     display: flex; gap: 4px; padding: 3px 6px;
   }
   .form-btn {
-    flex: 1; border: 1px solid #dce1e8; background: #f8fafc; color: #222;
-    border-radius: 6px; padding: 3px 4px; font-size: 11px; cursor: pointer;
+    flex: 1; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.10); color: #f8fafc;
+    border-radius: 999px; padding: 3px 4px; font-size: 11px; cursor: pointer;
     text-align: center; white-space: nowrap;
+    transition: transform 0.3s cubic-bezier(0.22, 1.32, 0.36, 1), background-color 0.18s ease, border-color 0.18s ease;
   }
-  .form-btn:hover { background: #e0ecff; color: #1b5fd1; border-color: #93c5fd; }
+  .form-btn:hover { background: rgba(255, 255, 255, 0.24); border-color: rgba(255, 255, 255, 0.5); transform: translateY(-1px) scale(1.03); }
+  .form-btn:active { transform: scale(0.95); }
+  @media (prefers-reduced-motion: reduce) {
+    #bubble, .menu-item, .form-btn { transition: none !important; }
+    .form-btn:hover, .form-btn:active { transform: none !important; }
+    #pet-glow { transition: none !important; }
+  }
 </style>
 </head>
 <body>
+<svg class="lg-defs" aria-hidden="true" focusable="false" width="0" height="0">
+  <defs>
+    <filter id="lg-refract" x="-8%" y="-8%" width="116%" height="116%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.014 0.020" numOctaves="2" seed="11" result="noise" />
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="16" xChannelSelector="R" yChannelSelector="G" result="refracted" />
+      <feColorMatrix in="refracted" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanR" />
+      <feOffset in="chanR" dx="1.4" dy="0.4" result="chanRShift" />
+      <feColorMatrix in="refracted" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanG" />
+      <feColorMatrix in="refracted" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="chanB" />
+      <feOffset in="chanB" dx="-1.4" dy="-0.4" result="chanBShift" />
+      <feBlend in="chanRShift" in2="chanG" mode="screen" result="mergeRG" />
+      <feBlend in="mergeRG" in2="chanBShift" mode="screen" />
+    </filter>
+  </defs>
+</svg>
 <div id="stage" class="pywebview-drag-region">
-  <div id="bubble"></div>
+  <div id="pet-glow" aria-hidden="true"></div>
+  <div id="bubble" class="lg-optical lg-anchored"></div>
   <img id="pet-img" class="pywebview-drag-region" alt="礼貌小狗" />
-  <div id="fallback-badge" class="pywebview-drag-region">千逐加载中…点右键查看诊断</div>
+  <div id="fallback-badge" class="pywebview-drag-region lg-frosted">千逐加载中…点右键查看诊断</div>
 </div>
 
-<div id="ctx-menu">
+<div id="ctx-menu" class="lg-frosted">
   <div class="menu-item" data-act="bark"><span>叫一声（快捷语音）</span><span>🔊</span></div>
   <div class="menu-item" data-act="open-chat"><span>打开工作台</span><span>💬</span></div>
   <div class="menu-item" data-act="open-panel"><span>今日与日报 / 诊断</span><span>↗</span></div>
@@ -250,6 +297,7 @@
     const prevKey = currentState ? (currentState.active_pack + ":" + currentState.active_form + ":" + currentState.frame_name) : "";
     const nextKey = state.active_pack + ":" + state.active_form + ":" + state.frame_name;
     currentState = state;
+    if (state.active_form) stage.setAttribute("data-form", String(state.active_form));
     const targetPack = state.active_pack === "classic_v29" ? "chibi_desk_v4" : "classic_v29";
     togglePackText.textContent = targetPack === "classic_v29" ? "切回旧立绘 (classic_v29)" : "切回新动图 (chibi_desk_v4)";
     if (state.frame_src) {

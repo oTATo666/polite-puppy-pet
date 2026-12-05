@@ -3,129 +3,319 @@
 <head>
 <meta charset="utf-8" />
 <title>礼貌小狗 · 伴随工作窗</title>
+<link rel="stylesheet" href="liquid_glass.css" />
 <style>
+  /* ============ 琉璃夜境（Dark Liquid Glass）預設 + 晨光透鏡（Vivid Light） ============ */
   :root {
-    --bg: #f6f7fb; --card: #ffffff; --text: #1f2430; --muted: #667085;
-    --line: #e4e7ec; --accent: #2563eb; --ok: #16a34a; --warn: #d97706; --err: #dc2626;
+    --bg-0: #060a14;
+    --bg-1: #0c1222;
+    --text: #eef2ff;
+    --muted: #9aa7c7;
+    --line: rgba(255, 255, 255, 0.10);
+    --accent: #7dd3fc;
+    --aurora-a: rgba(16, 185, 129, 0.55);
+    --aurora-b: rgba(45, 212, 191, 0.38);
+    --aurora-c: rgba(56, 189, 248, 0.30);
+    --lg-tint: rgba(255, 255, 255, 0.08);
+    --lg-tint-strong: rgba(255, 255, 255, 0.16);
+    --lg-edge: rgba(255, 255, 255, 0.58);
+    --lg-edge-soft: rgba(255, 255, 255, 0.14);
+    --lg-shadow: 0 16px 40px rgba(2, 6, 18, 0.55);
+    --lg-frosted-bg: rgba(13, 18, 34, 0.58);
+    --lg-frosted-border: rgba(255, 255, 255, 0.14);
+    --lg-frosted-hi: rgba(255, 255, 255, 0.32);
+    --lg-frosted-shadow: 0 18px 44px rgba(2, 6, 18, 0.45);
+    --lg-frosted-fallback: linear-gradient(180deg, rgba(22, 28, 48, 0.92), rgba(12, 16, 30, 0.95));
+    --lg-optical-fallback: linear-gradient(180deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.12));
+    --field-bg: rgba(255, 255, 255, 0.07);
+    --bubble-ai: rgba(255, 255, 255, 0.10);
+    --bubble-user: linear-gradient(180deg, rgba(56, 189, 248, 0.90), rgba(37, 99, 235, 0.90));
+    --code-bg: rgba(4, 8, 20, 0.55);
+    --ok-text: #6ee7b7;
+    --warn-text: #fde68a;
+    --cloud-text: #bae6fd;
+    --local-text: #ddd6fe;
+    --warn-bg: rgba(251, 191, 36, 0.14);
+    --warn-border: rgba(251, 191, 36, 0.55);
+    --err-bg: rgba(248, 113, 113, 0.14);
+    --err-border: rgba(248, 113, 113, 0.55);
+    --err-text: #fecaca;
+  }
+  html[data-theme="light"] {
+    --bg-0: #f3f6ff;
+    --bg-1: #e9efff;
+    --text: #16203a;
+    --muted: #5a6688;
+    --line: rgba(22, 32, 58, 0.12);
+    --accent: #2563eb;
+    --aurora-a: rgba(52, 211, 153, 0.42);
+    --aurora-b: rgba(125, 211, 252, 0.45);
+    --aurora-c: rgba(196, 181, 253, 0.42);
+    --lg-tint: rgba(255, 255, 255, 0.46);
+    --lg-tint-strong: rgba(255, 255, 255, 0.70);
+    --lg-edge: rgba(255, 255, 255, 0.98);
+    --lg-edge-soft: rgba(255, 255, 255, 0.62);
+    --lg-shadow: 0 14px 34px rgba(30, 41, 82, 0.16);
+    --lg-frosted-bg: rgba(255, 255, 255, 0.60);
+    --lg-frosted-border: rgba(255, 255, 255, 0.85);
+    --lg-frosted-hi: rgba(255, 255, 255, 0.95);
+    --lg-frosted-shadow: 0 16px 38px rgba(30, 41, 82, 0.14);
+    --lg-frosted-fallback: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(240, 244, 255, 0.96));
+    --lg-optical-fallback: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(238, 242, 255, 0.88));
+    --field-bg: rgba(255, 255, 255, 0.72);
+    --bubble-ai: rgba(255, 255, 255, 0.78);
+    --bubble-user: linear-gradient(180deg, #3b82f6, #2563eb);
+    --code-bg: rgba(255, 255, 255, 0.66);
+    --ok-text: #166534;
+    --warn-text: #92400e;
+    --cloud-text: #1d4ed8;
+    --local-text: #5b21b6;
+    --warn-bg: rgba(251, 191, 36, 0.18);
+    --warn-border: rgba(217, 119, 6, 0.55);
+    --err-bg: rgba(248, 113, 113, 0.16);
+    --err-border: rgba(220, 38, 38, 0.55);
+    --err-text: #991b1b;
+  }
+  /* 三形態專屬色場（契約 A：academy=时迁 / miko=玖曦 / slugger=妙然） */
+  html[data-form="academy"] {
+    --bg-0: #06120f; --bg-1: #0a1f1a;
+    --aurora-a: rgba(16, 185, 129, 0.55); --aurora-b: rgba(52, 211, 153, 0.36); --aurora-c: rgba(20, 184, 166, 0.28);
+    --accent: #6ee7b7;
+  }
+  html[data-form="miko"] {
+    --bg-0: #150912; --bg-1: #23101d;
+    --aurora-a: rgba(244, 114, 182, 0.50); --aurora-b: rgba(251, 113, 133, 0.34); --aurora-c: rgba(192, 132, 252, 0.28);
+    --accent: #f9a8d4;
+  }
+  html[data-form="slugger"] {
+    --bg-0: #150e09; --bg-1: #24170f;
+    --aurora-a: rgba(251, 146, 60, 0.46); --aurora-b: rgba(244, 63, 94, 0.32); --aurora-c: rgba(253, 224, 71, 0.20);
+    --accent: #fdba74;
+  }
+  html[data-theme="light"][data-form="academy"] {
+    --bg-0: #eefbf5; --bg-1: #e2f5ec;
+    --aurora-a: rgba(52, 211, 153, 0.42); --aurora-b: rgba(110, 231, 183, 0.40); --aurora-c: rgba(153, 246, 228, 0.42);
+    --accent: #059669;
+  }
+  html[data-theme="light"][data-form="miko"] {
+    --bg-0: #fff1f6; --bg-1: #fde7ef;
+    --aurora-a: rgba(244, 114, 182, 0.40); --aurora-b: rgba(251, 146, 160, 0.38); --aurora-c: rgba(216, 180, 254, 0.40);
+    --accent: #db2777;
+  }
+  html[data-theme="light"][data-form="slugger"] {
+    --bg-0: #fff6ec; --bg-1: #fdebd9;
+    --aurora-a: rgba(251, 146, 60, 0.38); --aurora-b: rgba(253, 186, 116, 0.40); --aurora-c: rgba(253, 224, 71, 0.34);
+    --accent: #c2410c;
   }
   * { box-sizing: border-box; }
+  html { background: var(--bg-0); }
   html, body {
-    margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text);
+    margin: 0; padding: 0; height: 100%; color: var(--text);
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; font-size: 14px;
   }
-  .layout { display: flex; flex-direction: column; height: 100vh; }
-  .topbar {
-    display: flex; align-items: center; gap: 8px; padding: 10px 16px;
-    background: var(--card); border-bottom: 1px solid var(--line);
+  body {
+    background: linear-gradient(160deg, var(--bg-0) 0%, var(--bg-1) 100%);
+    background-attachment: fixed;
+    transition: background 0.5s ease, color 0.3s ease;
   }
-  .brand { font-weight: 700; margin-right: 10px; font-size: 15px; white-space: nowrap; }
-  .tabs { display: flex; gap: 6px; flex: 1; flex-wrap: wrap; }
+  /* 慢速柔和流動的液態極光光團（純 CSS 漸層，零外部紋理） */
+  body::before {
+    content: ""; position: fixed; inset: -18%; z-index: 0; pointer-events: none;
+    background:
+      radial-gradient(36% 40% at 18% 20%, var(--aurora-a), transparent 70%),
+      radial-gradient(32% 36% at 84% 16%, var(--aurora-b), transparent 72%),
+      radial-gradient(40% 44% at 52% 90%, var(--aurora-c), transparent 72%);
+    filter: blur(38px);
+    animation: ppn-aurora 28s ease-in-out infinite alternate;
+    transition: background 0.6s ease;
+  }
+  @keyframes ppn-aurora {
+    0% { transform: translate3d(0, 0, 0) scale(1); }
+    50% { transform: translate3d(2.5%, -3%, 0) scale(1.07); }
+    100% { transform: translate3d(-3%, 2.5%, 0) scale(1.03); }
+  }
+  /* 光學折射：僅折射背景層，文字永不被位移（url() 於本文件內解析，指向下方內嵌 SVG 濾鏡） */
+  .lg-optical {
+    -webkit-backdrop-filter: url(#lg-refract) blur(16px) saturate(180%);
+    backdrop-filter: url(#lg-refract) blur(16px) saturate(180%);
+  }
+  .lg-defs { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+  .layout { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100vh; }
+  .topbar {
+    display: flex; align-items: center; gap: 10px;
+    margin: 12px 14px 0; padding: 8px 12px; border-radius: 18px;
+  }
+  .brand { font-weight: 700; margin-right: 6px; font-size: 15px; white-space: nowrap; }
+  .tabs { display: flex; gap: 4px; flex: 1; flex-wrap: wrap; padding: 3px; border-radius: 14px; }
   .tab {
     border: 1px solid transparent; background: transparent; color: var(--muted);
-    padding: 6px 11px; border-radius: 8px; cursor: pointer; font-size: 13px;
+    padding: 6px 12px; border-radius: 999px; cursor: pointer; font-size: 13px;
+    transition: background-color 0.22s ease, color 0.22s ease, box-shadow 0.22s ease;
   }
-  .tab:hover { background: #eef2ff; color: var(--accent); }
-  .tab.active { background: #e0ecff; color: var(--accent); font-weight: 600; }
+  .tab:hover { background: rgba(255, 255, 255, 0.10); color: var(--text); }
+  .tab.active {
+    background: linear-gradient(180deg, var(--lg-tint-strong), var(--lg-tint));
+    color: var(--text); font-weight: 600;
+    box-shadow: inset 0 1px 0 0 var(--lg-edge), 0 6px 16px rgba(0, 0, 0, 0.16);
+  }
   .badge {
-    font-size: 12px; padding: 3px 9px; border-radius: 999px; font-weight: 600; white-space: nowrap;
+    font-size: 12px; padding: 3px 10px; border-radius: 999px; font-weight: 600; white-space: nowrap;
   }
-  .badge.ok { background: #dcfce7; color: #166534; }
-  .badge.warn { background: #fef3c7; color: #92400e; }
-  .badge.cloud { background: #dbeafe; color: #1d4ed8; }
-  .badge.local { background: #ede9fe; color: #5b21b6; }
-  .main { flex: 1; overflow-y: auto; padding: 14px 16px; }
-  .pane { display: none; max-width: 1020px; margin: 0 auto; height: 100%; }
+  .badge.ok { background: rgba(52, 211, 153, 0.18); color: var(--ok-text); border-color: rgba(52, 211, 153, 0.45); }
+  .badge.warn { background: var(--warn-bg); color: var(--warn-text); border-color: var(--warn-border); }
+  .badge.cloud { background: rgba(56, 189, 248, 0.18); color: var(--cloud-text); border-color: rgba(56, 189, 248, 0.50); }
+  .badge.local { background: rgba(167, 139, 250, 0.18); color: var(--local-text); border-color: rgba(167, 139, 250, 0.50); }
+  .main { flex: 1; overflow-y: auto; padding: 16px 18px 22px; }
+  .pane { display: none; max-width: 1040px; margin: 0 auto; height: 100%; }
   .pane.active { display: block; }
-  .pane.chat-pane.active { display: flex; gap: 12px; height: calc(100vh - 82px); }
-  .card {
-    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
-    padding: 14px 16px; margin-bottom: 14px;
-  }
-  .card h3 { margin: 0 0 10px; font-size: 15px; }
+  .pane.chat-pane.active { display: flex; gap: 14px; height: calc(100vh - 96px); }
+  .card { border-radius: 16px; padding: 16px 18px; margin-bottom: 16px; }
+  .card h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.01em; }
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .btn {
-    border: 1px solid var(--line); background: var(--card); color: var(--text);
-    padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 13px;
+    border: 1px solid var(--lg-edge-soft); background: rgba(255, 255, 255, 0.08); color: var(--text);
+    padding: 6px 13px; border-radius: 999px; cursor: pointer; font-size: 13px;
+    transition: transform 0.3s var(--lg-spring), background-color 0.2s ease, border-color 0.2s ease;
   }
-  .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .btn:hover { filter: brightness(0.96); }
-  input[type="text"], select {
-    border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
-    font-size: 13px; background: #fff; color: var(--text);
+  .btn.lg-optical { background: linear-gradient(180deg, var(--lg-tint-strong), var(--lg-tint)); }
+  .btn.primary { background: var(--bubble-user); color: #fff; border-color: rgba(255, 255, 255, 0.38); }
+  .btn:hover { border-color: var(--lg-edge); transform: translateY(-1px); }
+  .btn:active { transform: scale(0.96); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+  input[type="text"], select, textarea {
+    border: 1px solid var(--lg-frosted-border); border-radius: 12px; padding: 8px 11px;
+    font-size: 13px; background: var(--field-bg); color: var(--text);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.18);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    backdrop-filter: blur(18px) saturate(140%);
+    transition: border-color 0.2s ease, background-color 0.2s ease;
   }
+  input[type="text"]:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+  input[type="text"]::placeholder { color: var(--muted); }
   pre.md {
-    white-space: pre-wrap; word-break: break-word; background: #f9fafb;
-    border: 1px solid var(--line); border-radius: 8px; padding: 12px;
-    font-family: "Cascadia Mono", Consolas, monospace; font-size: 12.5px; line-height: 1.55;
+    white-space: pre-wrap; word-break: break-word; background: var(--code-bg);
+    border: 1px solid var(--line); border-radius: 12px; padding: 14px;
+    font-family: "Cascadia Mono", Consolas, monospace; font-size: 12.5px; line-height: 1.6;
     max-height: 54vh; overflow: auto;
   }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { border-bottom: 1px solid var(--line); padding: 8px 6px; text-align: left; }
+  th, td { border-bottom: 1px solid var(--line); padding: 9px 8px; text-align: left; }
   th { color: var(--muted); font-weight: 600; }
+  tbody tr:last-child td { border-bottom: none; }
   .muted { color: var(--muted); font-size: 12.5px; }
   .skin-preview {
     width: 140px; height: 140px; object-fit: contain;
-    background: repeating-conic-gradient(#eee 0% 25%, #fff 0% 50%) 50% / 16px 16px;
-    border: 1px solid var(--line); border-radius: 10px; padding: 6px;
+    background: repeating-conic-gradient(rgba(255, 255, 255, 0.10) 0% 25%, rgba(255, 255, 255, 0.02) 0% 50%) 50% / 16px 16px;
+    border: 1px solid var(--lg-frosted-border); border-radius: 14px; padding: 6px;
   }
-  /* 聊天页布局 */
+  /* 審批彈窗 / 折疊審計 / 回滾提示卡（AG-4b · AG-4c） */
+  .confirm-modal { margin-top: 12px; padding: 14px 16px; border-radius: 14px; border-color: var(--warn-border); background: var(--warn-bg); }
+  .audit-details { margin-top: 14px; padding: 12px 14px; border-radius: 14px; }
+  .audit-summary { cursor: pointer; justify-content: space-between; list-style: none; }
+  .audit-summary::-webkit-details-marker { display: none; }
+  .rollback-card { margin-bottom: 10px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--err-border); background: var(--err-bg); }
+  .rollback-title { font-weight: 600; color: var(--err-text); margin-bottom: 4px; }
+  /* 審計狀態徽章：放行／成功／超時／需回滾／拒絕 的對比與層次 */
+  .badge[data-status="committed"],
+  .badge[data-status="reconciled_committed"],
+  .badge[data-status="approved"] {
+    background: rgba(52, 211, 153, 0.18); color: var(--ok-text); border-color: rgba(52, 211, 153, 0.45);
+  }
+  .badge[data-status="timeout"] { background: var(--warn-bg); color: var(--warn-text); border-color: var(--warn-border); }
+  .badge[data-status="rollback_required"],
+  .badge[data-status="failed"],
+  .badge[data-status="rejected"] {
+    background: var(--err-bg); color: var(--err-text); border-color: var(--err-border);
+  }
+  .row.lg-frosted[data-status="timeout"],
+  .row.lg-frosted[data-status="rollback_required"],
+  .row.lg-frosted[data-status="failed"] { border-color: var(--err-border); }
+  /* 聊天页布局（結構減法：收斂橫線與巢狀白框，拉開留白） */
   .chat-sidebar {
-    width: 210px; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
-    display: flex; flex-direction: column; padding: 10px; overflow: hidden;
+    width: 214px; border-radius: 16px;
+    display: flex; flex-direction: column; padding: 12px; overflow: hidden;
   }
-  .session-list { flex: 1; overflow-y: auto; margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .session-list { flex: 1; overflow-y: auto; margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
   .session-item {
-    padding: 7px 9px; border-radius: 8px; cursor: pointer; font-size: 13px;
+    padding: 7px 10px; border-radius: 10px; cursor: pointer; font-size: 13px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text);
+    transition: background-color 0.18s ease;
   }
-  .session-item:hover { background: #f2f4f7; }
-  .session-item.active { background: #e0ecff; color: var(--accent); font-weight: 600; }
+  .session-item:hover { background: rgba(255, 255, 255, 0.10); }
+  .session-item.active {
+    background: linear-gradient(180deg, var(--lg-tint-strong), var(--lg-tint));
+    color: var(--text); font-weight: 600;
+    box-shadow: inset 0 1px 0 0 var(--lg-edge);
+  }
   .chat-main {
-    flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    flex: 1; border-radius: 16px;
     display: flex; flex-direction: column; overflow: hidden; position: relative;
   }
   .chat-header {
-    padding: 10px 14px; border-bottom: 1px solid var(--line);
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 12px 16px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   }
   .chat-messages {
-    flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px;
-    background: #fafbfe;
+    flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px;
   }
   .msg-group { display: flex; flex-direction: column; gap: 5px; max-width: 78%; }
   .msg-group.user { align-self: flex-end; align-items: flex-end; }
   .msg-group.assistant { align-self: flex-start; align-items: flex-start; }
   .msg-bubble {
-    padding: 8px 12px; border-radius: 12px; line-height: 1.45; font-size: 13.5px;
+    padding: 9px 13px; border-radius: 16px; line-height: 1.5; font-size: 13.5px;
     word-break: break-word; white-space: pre-wrap;
   }
-  .msg-group.user .msg-bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+  .msg-group.user .msg-bubble {
+    background: var(--bubble-user); color: #fff; border-bottom-right-radius: 6px;
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.26);
+  }
   .msg-group.assistant .msg-bubble {
-    background: #fff; color: var(--text); border: 1px solid var(--line); border-bottom-left-radius: 4px;
+    background: var(--bubble-ai); color: var(--text);
+    border: 1px solid var(--lg-frosted-border); border-bottom-left-radius: 6px;
   }
   .msg-meta { font-size: 11px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
-  .chat-input-wrap {
-    padding: 10px 12px; border-top: 1px solid var(--line); background: var(--card); position: relative;
-  }
+  .chat-input-wrap { padding: 12px 14px 14px; background: transparent; position: relative; }
   .slash-popup {
-    display: none; position: absolute; left: 12px; right: 12px; bottom: 58px;
-    max-height: 210px; overflow-y: auto; background: #fff;
-    border: 1px solid var(--line); border-radius: 10px;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.14); z-index: 15; padding: 4px;
+    display: none; position: absolute; left: 14px; right: 14px; bottom: 62px;
+    max-height: 210px; overflow-y: auto; background: var(--lg-frosted-bg);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
+    backdrop-filter: blur(24px) saturate(150%);
+    border: 1px solid var(--lg-frosted-border); border-radius: 14px;
+    box-shadow: 0 16px 40px rgba(2, 6, 18, 0.45); z-index: 15; padding: 5px;
   }
   .slash-popup.show { display: block; }
   .slash-item {
-    padding: 7px 10px; border-radius: 6px; cursor: pointer;
+    padding: 7px 10px; border-radius: 9px; cursor: pointer;
     display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px;
   }
-  .slash-item:hover { background: #eef4ff; }
+  .slash-item:hover { background: rgba(255, 255, 255, 0.14); }
+  @media (prefers-reduced-motion: reduce) {
+    body::before { animation: none !important; }
+    .tab, .btn, .session-item, body { transition: none !important; }
+    .btn:hover, .btn:active { transform: none !important; }
+  }
 </style>
 </head>
 <body>
+<svg class="lg-defs" aria-hidden="true" focusable="false" width="0" height="0">
+  <defs>
+    <filter id="lg-refract" x="-8%" y="-8%" width="116%" height="116%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.014 0.020" numOctaves="2" seed="11" result="noise" />
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="16" xChannelSelector="R" yChannelSelector="G" result="refracted" />
+      <feColorMatrix in="refracted" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanR" />
+      <feOffset in="chanR" dx="1.4" dy="0.4" result="chanRShift" />
+      <feColorMatrix in="refracted" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanG" />
+      <feColorMatrix in="refracted" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="chanB" />
+      <feOffset in="chanB" dx="-1.4" dy="-0.4" result="chanBShift" />
+      <feBlend in="chanRShift" in2="chanG" mode="screen" result="mergeRG" />
+      <feBlend in="mergeRG" in2="chanBShift" mode="screen" />
+    </filter>
+  </defs>
+</svg>
 <div class="layout">
-  <div class="topbar">
+  <div class="topbar lg-optical">
     <div class="brand">🐶 礼貌小狗 Next</div>
-    <div class="tabs" id="tabs">
+    <div class="tabs lg-optical" id="tabs">
       <button class="tab active" data-tab="chat">对话聊天</button>
       <button class="tab" data-tab="today">今日与日报</button>
       <button class="tab" data-tab="verify">验收台（A）</button>
@@ -134,27 +324,28 @@
       <button class="tab" data-tab="promise">平台互联</button>
       <button class="tab" data-tab="appearance">外观与设置</button>
     </div>
-    <span id="health-badge" class="badge warn">加载中…</span>
+    <span id="health-badge" class="badge warn lg-optical">加载中…</span>
+    <button class="btn lg-optical" id="btn-theme-toggle" type="button" aria-pressed="false">晨光透鏡</button>
   </div>
 
   <div class="main">
     <!-- 0. 对话聊天（默认首屏） -->
     <section class="pane chat-pane active" id="pane-chat">
-      <aside class="chat-sidebar">
+      <aside class="chat-sidebar lg-frosted">
         <button class="btn primary" id="btn-new-session" style="width:100%;">+ 新建对话</button>
         <div class="session-list" id="session-list"></div>
       </aside>
-      <div class="chat-main">
+      <div class="chat-main lg-frosted">
         <div class="chat-header">
           <div class="row" style="gap:8px;">
             <b id="chat-role-title">千逐</b>
-            <span id="chat-route-policy" class="badge local">本地优先</span>
-            <span id="chat-model-badge" class="badge warn">探测模型中…</span>
+            <span id="chat-route-policy" class="badge local lg-optical">本地优先</span>
+            <span id="chat-model-badge" class="badge warn lg-optical">探测模型中…</span>
           </div>
           <div class="row" style="gap:6px;">
-            <button class="btn" data-quick-form="academy">时迁</button>
-            <button class="btn" data-quick-form="miko">玖曦</button>
-            <button class="btn" data-quick-form="slugger">妙然</button>
+            <button class="btn lg-optical" data-quick-form="academy">时迁</button>
+            <button class="btn lg-optical" data-quick-form="miko">玖曦</button>
+            <button class="btn lg-optical" data-quick-form="slugger">妙然</button>
           </div>
         </div>
         <div class="chat-messages" id="chat-messages">
@@ -163,7 +354,7 @@
         <div class="chat-input-wrap">
           <div class="slash-popup" id="slash-popup"></div>
           <div class="row" style="flex-wrap:nowrap;">
-            <input type="text" id="chat-input" placeholder="和小狗聊聊，或输入 / 呼出技能与快捷指令（/日报 /验包 /切换形态）…" style="flex:1;" />
+            <input type="text" id="chat-input" class="lg-frosted" placeholder="和小狗聊聊，或输入 / 呼出技能与快捷指令（/日报 /验包 /切换形态）…" style="flex:1;" />
             <button class="btn primary" id="btn-chat-send">发送</button>
           </div>
         </div>
@@ -172,7 +363,7 @@
 
     <!-- 1. 今日与日报 -->
     <section class="pane" id="pane-today">
-      <div class="card">
+      <div class="card lg-frosted">
         <div class="row" style="justify-content:space-between;">
           <div>
             <h3 style="margin-bottom:4px;">自监控与今日日报</h3>
@@ -184,11 +375,11 @@
           </div>
         </div>
       </div>
-      <div class="card">
+      <div class="card lg-frosted">
         <h3 id="report-title">最新日报</h3>
         <pre class="md" id="report-content">加载中…</pre>
       </div>
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>启动与皮肤诊断（AG-6a）</h3>
         <div class="muted" id="diag-source">正在读取数据目录与皮肤来源…</div>
         <div class="muted" id="diag-path" style="margin-top:4px; word-break:break-all;"></div>
@@ -199,16 +390,16 @@
 
     <!-- 2. 验收台（A） -->
     <section class="pane" id="pane-verify">
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>交付包只读验包（L1–L6）</h3>
         <div class="row">
           <button class="btn primary" id="btn-pick-zip">选择 .zip 交付包</button>
-          <input type="text" id="zip-path-input" placeholder="或直接输入 .zip 完整路径" style="flex:1; min-width:240px;" />
+          <input type="text" id="zip-path-input" class="lg-frosted" placeholder="或直接输入 .zip 完整路径" style="flex:1; min-width:240px;" />
           <button class="btn" id="btn-verify-path">开始验包</button>
         </div>
         <div id="verify-output" class="muted" style="margin-top:10px;">支持把 .zip 直接拖到透明桌宠身上，或在此处选择验包。</div>
       </div>
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>最近验包记录</h3>
         <table>
           <thead><tr><th>ID</th><th>交付包</th><th>结论</th><th>层级</th><th>差异数</th><th>时间</th></tr></thead>
@@ -219,11 +410,11 @@
 
     <!-- 3. 版本谱系（B） -->
     <section class="pane" id="pane-archaeology">
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>归档策略与账本</h3>
         <div class="muted" id="arch-policy">加载中…</div>
       </div>
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>最近归档批次</h3>
         <div id="arch-batches" class="muted">加载中…</div>
       </div>
@@ -231,7 +422,7 @@
 
     <!-- 4. 承诺账本（C） -->
     <section class="pane" id="pane-commitments">
-      <div class="card">
+      <div class="card lg-frosted">
         <div class="row" style="justify-content:space-between;">
           <h3 style="margin:0;">待处理承诺</h3>
           <span class="muted" id="commit-counts"></span>
@@ -245,14 +436,14 @@
 
     <!-- 4.5 平台互联（AG-5 多平台互联中枢 + AG-4a 诺言只读协同） -->
     <section class="pane" id="pane-promise">
-      <div class="card">
+      <div class="card lg-frosted">
         <div class="row" style="justify-content:space-between;">
           <div>
             <h3 style="margin-bottom:4px;">多平台在线状态一览（只读探测 · AG-5）</h3>
             <div class="muted" id="hub-meta">仅通过本机回环 HTTP 探活，离线服务静默降级</div>
           </div>
           <div class="row">
-            <span id="hub-online-badge" class="badge warn">待探测</span>
+            <span id="hub-online-badge" class="badge warn lg-optical">待探测</span>
             <button class="btn primary" id="btn-hub-refresh">一键刷新</button>
           </div>
         </div>
@@ -261,7 +452,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card lg-frosted">
         <div class="row" style="justify-content:space-between; margin-bottom:8px;">
           <h3 style="margin:0;">快捷直达（仅白名单协议）</h3>
           <span class="muted">放行 https:// 与 http://127.0.0.1</span>
@@ -274,20 +465,20 @@
             <input type="checkbox" id="chk-hub-status-api" />
             <span>开放本机只读状态接口 :7205（仅 127.0.0.1，默认关闭）</span>
           </label>
-          <span id="hub-status-api-badge" class="badge warn">已关闭</span>
+          <span id="hub-status-api-badge" class="badge warn lg-optical">已关闭</span>
         </div>
         <div class="muted" id="hub-status-api-meta" style="margin-top:6px;">
           仅暴露 GET /healthz 与 GET /api/puppy/status（仅版本/形态/健康态/日报日期/未处理承诺数，零敏感正文）
         </div>
       </div>
 
-      <div class="card">
+      <div class="card lg-frosted">
         <div class="row" style="justify-content:space-between;">
           <div>
             <h3 style="margin-bottom:4px;">诺言协同（只读感知 · AG-4a）</h3>
             <div class="muted" id="promise-meta">加载中…</div>
           </div>
-          <span id="promise-conn-badge" class="badge warn">已关闭</span>
+          <span id="promise-conn-badge" class="badge warn lg-optical">已关闭</span>
         </div>
         <div class="row" style="margin-top:10px; justify-content:space-between;">
           <label class="row" style="cursor:pointer;">
@@ -300,25 +491,25 @@
           </div>
         </div>
       </div>
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>AI 额度摘要（只读）</h3>
         <div id="promise-quota" class="muted">加载中…</div>
       </div>
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>待审批卡片（只读 · 不可在桌宠内审批）</h3>
         <div id="promise-approvals" class="muted">加载中…</div>
       </div>
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>实时与近期任务（只读）</h3>
         <div id="promise-tasks" class="muted">加载中…</div>
       </div>
-      <div class="card" id="promise-write-card">
+      <div class="card lg-frosted" id="promise-write-card">
         <div class="row" style="justify-content:space-between;">
           <div>
             <h3 style="margin-bottom:4px;">受控写操作与人工审批（AG-4b）</h3>
             <div class="muted" id="promise-write-mode">当前为只读安全模式</div>
           </div>
-          <span id="promise-write-badge" class="badge warn">已锁定</span>
+          <span id="promise-write-badge" class="badge warn lg-optical">已锁定</span>
         </div>
         <div class="row" style="margin-top:10px; justify-content:space-between;">
           <label class="row" style="cursor:pointer;">
@@ -330,21 +521,21 @@
         <div id="promise-write-list" style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
           <div class="muted">当前为只读安全模式，勾选上方开关后可对待确认项执行人工审批。</div>
         </div>
-        <div id="promise-confirm-modal" style="display:none; margin-top:10px; padding:12px; border:1px solid #d97706; border-radius:10px; background:#fffbeb;">
+        <div id="promise-confirm-modal" class="confirm-modal lg-frosted" style="display:none;">
           <div style="font-weight:600; margin-bottom:6px;">人工二次确认</div>
           <div id="promise-confirm-summary" class="muted" style="margin-bottom:8px;"></div>
-          <input id="promise-confirm-reason" type="text" maxlength="200" placeholder="可选：填写审批备注（自动脱敏，≤200字）" style="width:100%; box-sizing:border-box; padding:6px 8px; border:1px solid var(--line); border-radius:6px; margin-bottom:8px;" />
+          <input id="promise-confirm-reason" class="lg-frosted" type="text" maxlength="200" placeholder="可选：填写审批备注（自动脱敏，≤200字）" style="width:100%; box-sizing:border-box; padding:6px 8px; border:1px solid var(--lg-frosted-border); border-radius:10px; margin-bottom:8px;" />
           <div class="row" style="justify-content:flex-end;">
             <button class="btn" id="btn-confirm-cancel" type="button">取消</button>
             <button class="btn primary" id="btn-confirm-submit" type="button">再次确认并提交</button>
           </div>
         </div>
-        <details id="promise-audit-details" style="margin-top:12px; border-top:1px solid var(--line); padding-top:10px;">
-          <summary class="row" style="cursor:pointer; justify-content:space-between; list-style:none;">
+        <details id="promise-audit-details" class="audit-details lg-frosted">
+          <summary class="row audit-summary">
             <span style="font-weight:600;">写操作审计记录（AG-4c）</span>
             <span class="row" style="gap:6px;">
-              <span id="promise-audit-latest" class="badge">最近：暂无</span>
-              <span id="promise-audit-anomaly-badge" class="badge ok">异常 0</span>
+              <span id="promise-audit-latest" class="badge lg-optical">最近：暂无</span>
+              <span id="promise-audit-anomaly-badge" class="badge ok lg-optical">异常 0</span>
             </span>
           </summary>
           <div style="margin-top:10px;">
@@ -355,8 +546,8 @@
               </div>
               <span id="promise-audit-feedback" class="muted"></span>
             </div>
-            <div id="promise-rollback-card" style="display:none; margin-bottom:8px; padding:10px 12px; border:1px solid #dc2626; border-radius:8px; background:#fef2f2;">
-              <div style="font-weight:600; color:#b91c1c; margin-bottom:4px;">回滚提示卡片</div>
+            <div id="promise-rollback-card" class="rollback-card" style="display:none;">
+              <div class="rollback-title">回滚提示卡片</div>
               <div id="promise-rollback-body" class="muted"></div>
             </div>
             <div id="promise-audit-list" style="display:flex; flex-direction:column; gap:6px;">
@@ -369,7 +560,7 @@
 
     <!-- 5. 外观与设置 -->
     <section class="pane" id="pane-appearance">
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>桌宠窗口尺寸与短句语音</h3>
         <div class="row" style="justify-content:space-between;">
           <div class="row" id="pet-size-buttons">
@@ -384,7 +575,7 @@
           </label>
         </div>
       </div>
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>整套立绘热替换（即时生效并写入 config.json）</h3>
         <div class="row">
           <img id="skin-preview" class="skin-preview" alt="当前立绘预览" />
@@ -395,11 +586,11 @@
           </div>
         </div>
       </div>
-      <div class="card">
+      <div class="card lg-frosted">
         <h3>按形态混搭（自动持久化，重启保持）</h3>
         <div id="mix-rows" style="display:flex; flex-direction:column; gap:10px;"></div>
       </div>
-      <div class="card">
+      <div class="card lg-frosted">
         <div class="row" style="justify-content:space-between;">
           <h3 style="margin:0;">🎵 外置翻唱曲库（user_data/songs/）</h3>
           <div class="row">
@@ -440,6 +631,43 @@
   const isDrawerMode = new URLSearchParams(window.location.search).get("mode") === "drawer";
   let activeSessionId = null;
   let slashCommands = [];
+
+  // ---------------- 液態玻璃主題（琉璃夜境 / 晨光透鏡）與形態色場 ----------------
+  const THEME_STORAGE_KEY = "polite_puppy:ui_theme";
+  const FORM_IDS = ["academy", "miko", "slugger"];
+
+  function applyTheme(theme) {
+    const mode = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", mode);
+    const btn = document.getElementById("btn-theme-toggle");
+    if (btn) {
+      btn.textContent = mode === "light" ? "琉璃夜境" : "晨光透鏡";
+      btn.title = mode === "light" ? "切回琉璃夜境（深色）" : "切到晨光透鏡（亮色）";
+      btn.setAttribute("aria-pressed", mode === "light" ? "true" : "false");
+    }
+    try { window.localStorage.setItem(THEME_STORAGE_KEY, mode); } catch (_e) {}
+  }
+
+  function applyFormField(form) {
+    const f = String(form || "");
+    if (FORM_IDS.indexOf(f) >= 0) document.documentElement.setAttribute("data-form", f);
+  }
+
+  function syncFormFromState(state) {
+    if (state && state.active_form) applyFormField(state.active_form);
+  }
+
+  let bootTheme = "dark";
+  try { bootTheme = window.localStorage.getItem(THEME_STORAGE_KEY) || "dark"; } catch (_e) {}
+  applyTheme(bootTheme);
+  applyFormField("academy");
+  const themeBtn = document.getElementById("btn-theme-toggle");
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme");
+      applyTheme(cur === "light" ? "dark" : "light");
+    });
+  }
 
   if (isDrawerMode) {
     // 抽屉模式下，顶层窗口 B 本身已是 v2.9 完整聊天工作台，隐藏冗余简化聊天标签，默认直达「今日与日报」
@@ -511,6 +739,7 @@
     if (!api()) return;
     const [data, st] = await Promise.all([api().chat_bootstrap(sid), api().get_state()]);
     renderHealth(st.health);
+    syncFormFromState(st);
     activeSessionId = data.active_session_id;
     slashCommands = data.commands || [];
     renderSessions(data.sessions, activeSessionId);
@@ -737,6 +966,7 @@
     if (!api()) return;
     const [skins, state] = await Promise.all([api().list_skins(), api().get_state()]);
     renderHealth(state.health);
+    syncFormFromState(state);
 
     document.querySelectorAll("#pet-size-buttons button[data-size]").forEach(b => {
       b.classList.toggle("primary", b.dataset.size === state.pet_size_preset);
@@ -850,6 +1080,7 @@
   });
 
   window.__ppnOnState = (state) => {
+    if (state) syncFormFromState(state);
     if (document.getElementById("pane-appearance").classList.contains("active")) loadAppearance();
     else if (document.getElementById("pane-chat").classList.contains("active")) loadChat(activeSessionId);
     else if (state && state.health) renderHealth(state.health);

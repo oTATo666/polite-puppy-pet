@@ -1,0 +1,163 @@
+/*
+ * AG-UI5 · 桌面端液態玻璃光學層（純本地 · 零外鏈 · 零外部字體/紋理/CDN · 零 npm 依賴）
+ *
+ * 層級約定：
+ *   .lg-optical  光學折射層：膠囊 / 浮島 / 按鈕 / 徽章
+ *                微幅折射（由各頁面內嵌 <svg> 濾鏡 #lg-refract 提供，
+ *                以 backdrop-filter 僅折射「背景層」，文字永不被位移）
+ *                + 邊緣 RGB 色散微光 + 雙層鏡面內高光 + 液態彈性懸停／按壓回饋
+ *   .lg-frosted  清晰毛玻璃層：文字卡片 / 輸入框 / 審批彈窗 / 審計列表
+ *                高對比 backdrop-filter + 鏡面頂緣高光線 + 景深陰影，文字絕對銳利
+ *
+ * 降級保護：
+ *   - prefers-reduced-motion: reduce → 關閉全部流動動畫與彈性位移
+ *   - 不支援 backdrop-filter → 自動切換高對比半透明漸層底（絕不退回死白平底）
+ *
+ * 顏色全部走 CSS 變數，由各頁面（pet.html / panel.html）依形態與主題注入。
+ */
+
+:root {
+  --lg-tint: rgba(255, 255, 255, 0.10);
+  --lg-tint-strong: rgba(255, 255, 255, 0.20);
+  --lg-edge: rgba(255, 255, 255, 0.62);
+  --lg-edge-soft: rgba(255, 255, 255, 0.16);
+  --lg-shadow: 0 14px 34px rgba(6, 10, 24, 0.30);
+  --lg-frosted-bg: rgba(16, 20, 36, 0.62);
+  --lg-frosted-border: rgba(255, 255, 255, 0.16);
+  --lg-frosted-hi: rgba(255, 255, 255, 0.34);
+  --lg-frosted-shadow: 0 18px 42px rgba(4, 8, 22, 0.30);
+  --lg-frosted-fallback: linear-gradient(180deg, rgba(22, 26, 44, 0.90), rgba(12, 16, 30, 0.94));
+  --lg-optical-fallback: linear-gradient(180deg, rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0.18));
+  --lg-spring: cubic-bezier(0.22, 1.32, 0.36, 1);
+  --lg-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ------------------------------------------------------------------ */
+/* 光學折射層                                                          */
+/* ------------------------------------------------------------------ */
+
+.lg-optical {
+  position: relative;
+  isolation: isolate;
+  background: linear-gradient(180deg, var(--lg-tint-strong), var(--lg-tint));
+  border: 1px solid var(--lg-edge-soft);
+  box-shadow: var(--lg-shadow);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  backdrop-filter: blur(16px) saturate(180%);
+  transition:
+    transform 0.34s var(--lg-spring),
+    box-shadow 0.28s var(--lg-ease),
+    border-color 0.28s var(--lg-ease),
+    background-color 0.28s var(--lg-ease);
+  will-change: transform;
+}
+
+/* 雙層鏡面內高光（inset 描邊；繪製於背景之上、內容之下，文字零遮擋） */
+.lg-optical::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-edge),
+    inset 0 -1px 0 0 var(--lg-edge-soft),
+    inset 1px 0 0 0 var(--lg-edge-soft),
+    inset -1px 0 0 0 var(--lg-edge-soft),
+    inset 0 12px 20px -14px rgba(255, 255, 255, 0.38);
+}
+
+/* 邊緣 RGB 色散微光（僅保留 1px 環帶，screen 疊加） */
+.lg-optical::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.42;
+  mix-blend-mode: screen;
+  background: conic-gradient(
+    from 140deg at 50% 50%,
+    rgba(255, 96, 148, 0.85),
+    rgba(255, 214, 102, 0.55),
+    rgba(96, 255, 204, 0.70),
+    rgba(96, 172, 255, 0.85),
+    rgba(192, 128, 255, 0.70),
+    rgba(255, 96, 148, 0.85)
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+/* 液態彈性懸停／按壓回饋（.lg-anchored 用於本身以 transform 定位的元素） */
+.lg-optical:not(.lg-anchored):hover {
+  transform: translateY(-1px) scale(1.02);
+  border-color: var(--lg-edge);
+}
+
+.lg-optical:not(.lg-anchored):active {
+  transform: scale(0.97);
+  transition-duration: 0.12s;
+}
+
+/* ------------------------------------------------------------------ */
+/* 清晰毛玻璃層                                                        */
+/* ------------------------------------------------------------------ */
+
+.lg-frosted {
+  position: relative;
+  background: var(--lg-frosted-bg);
+  border: 1px solid var(--lg-frosted-border);
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-frosted-hi),
+    var(--lg-frosted-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+}
+
+/* 鏡面頂緣高光線 */
+.lg-frosted::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 0;
+  height: 1px;
+  border-radius: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--lg-frosted-hi), transparent);
+}
+
+/* ------------------------------------------------------------------ */
+/* 降級保護                                                            */
+/* ------------------------------------------------------------------ */
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-optical,
+  .lg-frosted,
+  .lg-optical::before,
+  .lg-optical::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .lg-optical:not(.lg-anchored):hover,
+  .lg-optical:not(.lg-anchored):active {
+    transform: none !important;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .lg-optical {
+    background: var(--lg-optical-fallback);
+    border-color: var(--lg-edge);
+  }
+
+  .lg-frosted {
+    background: var(--lg-frosted-fallback);
+    border-color: var(--lg-frosted-hi);
+  }
+}
