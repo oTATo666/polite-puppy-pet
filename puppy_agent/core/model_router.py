@@ -132,6 +132,7 @@ def load_model_config(config_path: Path | str | None = None,
         "model": local_model,
         "num_ctx": local_num_ctx,
         "max_tokens": int(local_raw.get("max_tokens") or 160),
+        "casual_max_tokens": int(local_raw.get("casual_max_tokens") or 96),
         "temperature": float(local_raw.get("temperature") if local_raw.get("temperature") is not None else 0.7),
         "timeout": float(local_raw.get("timeout") or TIMEOUT_LOCAL),
         "think": bool(local_raw.get("think", False)),
@@ -142,6 +143,7 @@ def load_model_config(config_path: Path | str | None = None,
         "model": str(cloud_raw.get("model") or "deepseek-chat").strip(),
         "api_key_env": str(cloud_raw.get("api_key_env") or "PUPPY_API_KEY").strip(),
         "max_tokens": int(cloud_raw.get("max_tokens") or 300),
+        "casual_max_tokens": int(cloud_raw.get("casual_max_tokens") or 96),
         "timeout": float(cloud_raw.get("timeout") or TIMEOUT_CLOUD),
         "thinking": bool(cloud_raw.get("thinking", False)),
     }
@@ -396,6 +398,136 @@ class ModelRouter:
         }
         return strip_thinking_tags(str(msg.get("content") or "")), usage
 
+    def _http_stream(
+        self,
+        base_url: str,
+        model: str,
+        api_key: str,
+        messages: list,
+        timeout: float,
+        max_tokens: int = 300,
+        temperature: float = 0.0,
+        extra: dict[str, Any] | None = None,
+        on_delta: Callable[[str], None] | None = None,
+    ) -> tuple[str, dict[str, int]]:
+        """OpenAI 兼容 SSE 流式调用：边收 token 边触发 on_delta，自动剥离 <think> 思考段。"""
+        url = base_url.rstrip("/") + "/chat/completions"
+        is_loc = _is_loopback(base_url)
+        num_ctx = clamp_num_ctx((extra or {}).get("num_ctx"), DEFAULT_NUM_CTX) if is_loc else None
+        send_msgs = messages
+        if is_loc and num_ctx is not None:
+            send_msgs, ctx_meta = enforce_context_budget(messages, num_ctx)
+            if isinstance(self.last_request, dict):
+                self.last_request["num_ctx"] = num_ctx
+                self.last_request["ctx_budget"] = ctx_meta
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": send_msgs,
+            "stream": True,
+            "temperature": temperature,
+            "max_tokens": int(max_tokens),
+        }
+        if is_loc and num_ctx is not None:
+            body["options"] = {"num_ctx": int(num_ctx)}
+            body.setdefault("think", bool((extra or {}).get("think", False)))
+        if extra:
+            for k in ("think", "thinking"):
+                if k in extra:
+                    body[k] = extra[k]
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "PolitePuppy-Router/2.7",
+        }
+        if api_key and not is_loc:
+            headers["Authorization"] = "Bearer " + api_key
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+
+        raw_parts: list[str] = []
+        usage: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+        in_think = False
+        pending = ""
+
+        def _emit_visible(chunk: str) -> None:
+            nonlocal in_think, pending
+            if not chunk:
+                return
+            pending += chunk
+            while pending:
+                low = pending.lower()
+                if in_think:
+                    end_idx = low.find("</think>")
+                    if end_idx < 0:
+                        pending = pending[-8:] if len(pending) > 8 else pending
+                        return
+                    pending = pending[end_idx + 8 :]
+                    in_think = False
+                    continue
+                start_idx = low.find("<think>")
+                if start_idx >= 0:
+                    head = pending[:start_idx]
+                    if head and on_delta is not None:
+                        on_delta(head)
+                    pending = pending[start_idx + 7 :]
+                    in_think = True
+                    continue
+                # 保留末尾可能半截的 "<thin" 避免漏截
+                lt = pending.rfind("<")
+                if lt >= 0 and len(pending) - lt < 7 and "<think>".startswith(low[lt:]):
+                    head = pending[:lt]
+                    if head and on_delta is not None:
+                        on_delta(head)
+                    pending = pending[lt:]
+                    return
+                if on_delta is not None:
+                    on_delta(pending)
+                pending = ""
+
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ctype = str(resp.headers.get("Content-Type") or "").lower()
+            if "application/json" in ctype:
+                resp_data = json.loads(resp.read().decode("utf-8"))
+                choices = resp_data.get("choices") or []
+                if not choices:
+                    raise ValueError("模型返回空 choices")
+                msg = choices[0].get("message") or {}
+                txt = strip_thinking_tags(str(msg.get("content") or ""))
+                if txt and on_delta is not None:
+                    on_delta(txt)
+                u_raw = resp_data.get("usage") if isinstance(resp_data.get("usage"), dict) else {}
+                usage["prompt_tokens"] = int(u_raw.get("prompt_tokens") or 0)
+                usage["completion_tokens"] = int(u_raw.get("completion_tokens") or 0)
+                return txt, usage
+
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or line.startswith(":"):
+                    continue
+                if line.startswith("data:"):
+                    line = line[5:].strip()
+                if line == "[DONE]":
+                    break
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(ev.get("usage"), dict):
+                    u_raw = ev["usage"]
+                    usage["prompt_tokens"] = int(u_raw.get("prompt_tokens") or usage["prompt_tokens"])
+                    usage["completion_tokens"] = int(u_raw.get("completion_tokens") or usage["completion_tokens"])
+                choices = ev.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or choices[0].get("message") or {}
+                piece = str(delta.get("content") or "")
+                if piece:
+                    raw_parts.append(piece)
+                    _emit_visible(piece)
+
+        if pending and not in_think and on_delta is not None:
+            on_delta(pending)
+        return strip_thinking_tags("".join(raw_parts)), usage
+
     # ---- 单次调用（向后兼容 AG-3 所有调用点） -----------------------------
     def chat(self, system: str, user: str) -> dict:
         """发一次规划/对话请求。任何失败都返回 {"ok": False, ...}，不抛异常。"""
@@ -446,10 +578,14 @@ class ModelRouter:
                     prefer_tier: str = "local",
                     cloud_allowed: bool = True,
                     t0_fallback_fn: Callable[[], str] | None = None,
-                    tier_call_fn: Callable[[str, list, float], Any] | None = None) -> dict:
-        """按 T2 → T1 → T0 顺序尝试调用，强制云端隐私检查与 60 秒探活缓存。"""
+                    tier_call_fn: Callable[[str, list, float], Any] | None = None,
+                    max_tokens: int | None = None,
+                    on_delta: Callable[[str], None] | None = None) -> dict:
+        """按 T2 → T1 → T0 顺序尝试调用，支持流式 on_delta 与 max_tokens 精细控制。"""
         if self.t0_only:
             txt = t0_fallback_fn() if callable(t0_fallback_fn) else ""
+            if txt and on_delta is not None:
+                on_delta(txt)
             return {"ok": bool(txt), "text": txt, "tier": "T0", "model": "T0-fallback", "fallback": True,
                     "elapsed_ms": 0, "error": "", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
 
@@ -482,10 +618,17 @@ class ModelRouter:
 
             timeout = float(cfg.get("timeout") or (self.timeout_local if is_loc else self.timeout_cloud))
             chosen_model = str(cfg.get("model") or self.model)
+            eff_max_tokens = int(
+                max_tokens
+                if (max_tokens is not None and int(max_tokens) > 0)
+                else (cfg.get("max_tokens") or (160 if is_loc else 300))
+            )
             messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
             self.last_request = {"system": system, "user": user, "timeout": timeout,
                                  "local": is_loc, "tier": tname,
                                  "model": chosen_model,
+                                 "max_tokens": eff_max_tokens,
+                                 "stream": bool(on_delta is not None),
                                  "num_ctx": clamp_num_ctx(cfg.get("num_ctx"), DEFAULT_NUM_CTX) if is_loc else None,
                                  "ts": self._now()}
             t0 = time.monotonic()
@@ -494,15 +637,43 @@ class ModelRouter:
                     res_val = tier_call_fn(tname, messages, timeout)
                     if isinstance(res_val, tuple) and len(res_val) == 2:
                         text, usage = strip_thinking_tags(str(res_val[0] or "")), dict(res_val[1] or {})
-                    else:
-                        text = strip_thinking_tags(str(res_val or ""))
+                        if text and on_delta is not None:
+                            on_delta(text)
+                    elif hasattr(res_val, "__iter__") and not isinstance(res_val, (str, bytes, dict, list, tuple)):
+                        parts: list[str] = []
+                        for piece in res_val:
+                            s = str(piece or "")
+                            if s:
+                                parts.append(s)
+                                if on_delta is not None:
+                                    on_delta(s)
+                        text = strip_thinking_tags("".join(parts))
                         usage = {"prompt_tokens": _approx_tokens(system + user),
                                  "completion_tokens": _approx_tokens(text)}
+                    else:
+                        text = strip_thinking_tags(str(res_val or ""))
+                        if text and on_delta is not None:
+                            on_delta(text)
+                        usage = {"prompt_tokens": _approx_tokens(system + user),
+                                 "completion_tokens": _approx_tokens(text)}
+                elif on_delta is not None:
+                    text, usage = self._http_stream(
+                        url, chosen_model, str(cfg.get("api_key") or ""),
+                        messages, timeout,
+                        max_tokens=eff_max_tokens,
+                        temperature=float(cfg.get("temperature") or 0.7),
+                        extra=cfg,
+                        on_delta=on_delta,
+                    )
+                    if not usage.get("prompt_tokens"):
+                        usage["prompt_tokens"] = _approx_tokens(system + user)
+                    if not usage.get("completion_tokens"):
+                        usage["completion_tokens"] = _approx_tokens(text)
                 else:
                     text, usage = self._http_call(
                         url, chosen_model, str(cfg.get("api_key") or ""),
                         messages, timeout,
-                        max_tokens=int(cfg.get("max_tokens") or (160 if is_loc else 300)),
+                        max_tokens=eff_max_tokens,
                         temperature=float(cfg.get("temperature") or 0.7),
                         extra=cfg,
                     )
@@ -531,6 +702,8 @@ class ModelRouter:
 
         # 全部模型档位失败 → 回落 T0
         txt = t0_fallback_fn() if callable(t0_fallback_fn) else ""
+        if txt and on_delta is not None:
+            on_delta(txt)
         return {"ok": bool(txt), "text": txt, "tier": "T0", "model": "T0-fallback", "fallback": True,
                 "elapsed_ms": 0, "error": last_err,
                 "usage": {"prompt_tokens": 0, "completion_tokens": 0}}

@@ -355,6 +355,7 @@
           <div class="slash-popup" id="slash-popup"></div>
           <div class="row" style="flex-wrap:nowrap;">
             <input type="text" id="chat-input" class="lg-frosted" placeholder="和小狗聊聊，或输入 / 呼出技能与快捷指令（/日报 /验包 /切换形态）…" style="flex:1;" />
+            <button class="btn" id="btn-voice-stop" title="即时打断当前语音播报">停止</button>
             <button class="btn primary" id="btn-chat-send">发送</button>
           </div>
         </div>
@@ -569,10 +570,19 @@
             <button class="btn" data-size="medium">中（220）</button>
             <button class="btn" data-size="large">大（280）</button>
           </div>
-          <label class="row" style="cursor:pointer;">
-            <input type="checkbox" id="chk-voice-muted" />
-            <span id="voice-label">静音短句语音</span>
-          </label>
+          <div class="row" style="gap:14px;">
+            <label class="row" style="gap:6px;">
+              <span class="muted">本地语音速度档：</span>
+              <select id="sel-voice-nfe">
+                <option value="12">极速（12步·推荐）</option>
+                <option value="16">标准（16步）</option>
+              </select>
+            </label>
+            <label class="row" style="cursor:pointer;">
+              <input type="checkbox" id="chk-voice-muted" />
+              <span id="voice-label">静音短句语音</span>
+            </label>
+          </div>
         </div>
       </div>
       <div class="card lg-frosted">
@@ -973,6 +983,10 @@
     });
     const voiceChk = document.getElementById("chk-voice-muted");
     voiceChk.checked = Boolean(state.voice && state.voice.muted);
+    const nfeSel = document.getElementById("sel-voice-nfe");
+    if (nfeSel && state.voice && state.voice.nfe_step) {
+      nfeSel.value = String(state.voice.nfe_step);
+    }
     document.getElementById("voice-label").textContent =
       `静音短句语音（已装载 ${(state.voice && state.voice.phrase_count) || 0} 条）`;
 
@@ -1057,6 +1071,15 @@
     if (!api()) return;
     await api().set_voice_muted(e.target.checked);
     loadAppearance();
+  });
+  document.getElementById("sel-voice-nfe").addEventListener("change", async (e) => {
+    if (!api()) return;
+    await api().set_voice_nfe_step(Number(e.target.value));
+    loadAppearance();
+  });
+  document.getElementById("btn-voice-stop").addEventListener("click", async () => {
+    if (!api()) return;
+    await api().stop_voice();
   });
   document.getElementById("pack-buttons").addEventListener("click", async (e) => {
     const btn = e.target.closest("button[data-pack]");

@@ -260,6 +260,12 @@ class LegacyV29Host:
         self.app = self._mod.PetApp(no_tray=True, debug=False)
         self.port = int(self.app.server.start())
         self._started = True
+        # 允许本轮启动重新拉起本地 F5（清除上一次优雅退出留下的停止标记）
+        if hasattr(self._mod, "_CLONE_STOPPED"):
+            try:
+                self._mod._CLONE_STOPPED.clear()
+            except Exception:  # noqa: BLE001
+                pass
         if auto_start_clone and (os.environ.get("PUPPY_DISABLE_AUTO_F5") or "").strip().lower() not in ("1", "true", "yes"):
             mod = self._mod
             if hasattr(mod, "launch_clone_service"):

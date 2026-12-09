@@ -1522,7 +1522,9 @@
     // 语音输入：说完停顿一下就自动发出去（关掉就只把字填进输入框，手动点发送）
     voiceAuto: true,
     // 连续对话（免提）：回复播完自动继续听，静默 1.2 秒就发送；再点一次麦克风停止
-    handsFree: true
+    handsFree: true,
+    // 语音输出静音开关（AG-6h：同步持久化至外置 settings.json）
+    voiceMuted: false
   };
 
   var state = load();
@@ -1591,7 +1593,162 @@
     } catch (e) { }
     return fresh;
   }
-  function save() {
+  var _settingsHydrating = false;
+  var _settingsHydrated = false;
+  var _settingsUserDirty = false;
+  var _settingsSyncTimer = null;
+
+  function buildPersistSettingsPayload() {
+    var payload = {
+      mode: state.mode,
+      localCfg: {
+        baseUrl: String((state.localCfg && state.localCfg.baseUrl) || ""),
+        model: String((state.localCfg && state.localCfg.model) || "")
+      },
+      cloudCfg: {
+        baseUrl: String((state.cloudCfg && state.cloudCfg.baseUrl) || ""),
+        model: String((state.cloudCfg && state.cloudCfg.model) || ""),
+        apiKey: String((state.cloudCfg && state.cloudCfg.apiKey) || "")
+      },
+      baseUrl: String(state.baseUrl || ""),
+      model: String(state.model || ""),
+      apiKey: String(state.apiKey || ""),
+      temperature: Number(state.temperature),
+      maxTokens: Number(state.maxTokens),
+      stream: !!state.stream,
+      prompt: String(state.prompt || ""),
+      stageOn: !!state.stageOn,
+      multiOn: !!state.multiOn,
+      idleOn: !!state.idleOn,
+      idleMin: Number(state.idleMin) || 3,
+      ragOn: !!state.ragOn,
+      memOn: state.memOn !== false,
+      cloudNoticeAck: !!state.cloudNoticeAck,
+      cloudNoMem: state.cloudNoMem !== false,
+      agentOn: state.agentOn !== false,
+      actOpen: state.actOpen !== false,
+      readMode: String(state.readMode || "read"),
+      voiceAuto: state.voiceAuto !== false,
+      handsFree: state.handsFree !== false,
+      voiceMuted: !!state.voiceMuted,
+      uiMin: !!state.uiMin,
+      dockMini: !!state.dockMini,
+      openPanel: String(state.openPanel || ""),
+      userInfo: (state.userInfo && typeof state.userInfo === "object") ? state.userInfo : {},
+      intimacy: Number(state.intimacy) || 0,
+      hiddenStickers: Array.isArray(state.hiddenStickers) ? state.hiddenStickers.slice(0, 200) : []
+    };
+    try {
+      var tb = localStorage.getItem("pp_transparent_bg");
+      if (tb !== null) payload.ppTransparentBg = tb !== "0";
+      var sh = localStorage.getItem("pp_show_stage");
+      if (sh !== null) payload.ppShowStage = sh !== "0";
+      var rm = localStorage.getItem("pp_run_mode");
+      if (rm) payload.ppRunMode = rm;
+      var sz = localStorage.getItem("pp_chat_size");
+      if (sz) {
+        var parsedSz = JSON.parse(sz);
+        if (parsedSz && parsedSz.w && parsedSz.h) payload.ppChatSize = parsedSz;
+      }
+    } catch (e) { }
+    return payload;
+  }
+
+  function syncSettingsToServer(immediate) {
+    if (_settingsHydrating || location.protocol === "file:") return;
+    if (!_settingsHydrated && !_settingsUserDirty) return;
+    if (_settingsSyncTimer) { clearTimeout(_settingsSyncTimer); _settingsSyncTimer = null; }
+    var doPost = function () {
+      _settingsSyncTimer = null;
+      try {
+        fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ settings: buildPersistSettingsPayload() })
+        }).catch(function () { });
+      } catch (e) { }
+    };
+    if (immediate) doPost();
+    else _settingsSyncTimer = setTimeout(doPost, 150);
+  }
+
+  function hydrateSettingsFromServer() {
+    if (location.protocol === "file:") return Promise.resolve(false);
+    return fetch("/api/settings", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        _settingsHydrated = true;
+        if (!j || !j.ok) return false;
+        if (!j.initialized || !j.settings || typeof j.settings !== "object") {
+          // 首次升级迁移：若本机已有 localStorage 配置，同步写一份到外置 settings.json
+          var hasLocal = !!(
+            (state.localCfg && (state.localCfg.baseUrl || state.localCfg.model)) ||
+            (state.cloudCfg && (state.cloudCfg.baseUrl || state.cloudCfg.model || state.cloudCfg.apiKey)) ||
+            state.mode !== defaults.mode ||
+            state.readMode !== defaults.readMode ||
+            state.voiceMuted
+          );
+          if (hasLocal) syncSettingsToServer(true);
+          return false;
+        }
+        if (_settingsUserDirty) return false;
+        var d = j.settings;
+        _settingsHydrating = true;
+        try {
+          if (d.mode && ["local", "cloud", "brain", "demo"].indexOf(d.mode) >= 0) state.mode = d.mode;
+          if (d.localCfg && typeof d.localCfg === "object") {
+            if (d.localCfg.baseUrl !== undefined && d.localCfg.baseUrl !== "") state.localCfg.baseUrl = String(d.localCfg.baseUrl);
+            if (d.localCfg.model !== undefined && d.localCfg.model !== "") state.localCfg.model = String(d.localCfg.model);
+          }
+          if (d.cloudCfg && typeof d.cloudCfg === "object") {
+            if (d.cloudCfg.baseUrl !== undefined && d.cloudCfg.baseUrl !== "") state.cloudCfg.baseUrl = String(d.cloudCfg.baseUrl);
+            if (d.cloudCfg.model !== undefined && d.cloudCfg.model !== "") state.cloudCfg.model = String(d.cloudCfg.model);
+            if (d.cloudCfg.apiKey !== undefined && d.cloudCfg.apiKey !== "") state.cloudCfg.apiKey = String(d.cloudCfg.apiKey);
+          }
+          if (typeof d.temperature === "number" && !isNaN(d.temperature)) state.temperature = d.temperature;
+          if (typeof d.maxTokens === "number" && !isNaN(d.maxTokens)) state.maxTokens = d.maxTokens;
+          if (typeof d.idleMin === "number" && d.idleMin >= 1) state.idleMin = d.idleMin;
+          if (typeof d.intimacy === "number" && d.intimacy >= 0) state.intimacy = d.intimacy;
+          if (typeof d.prompt === "string" && d.prompt !== "") state.prompt = d.prompt;
+          if (d.readMode && ["read", "clone", "intent"].indexOf(d.readMode) >= 0) state.readMode = d.readMode;
+          if (d.userInfo && typeof d.userInfo === "object" && Object.keys(d.userInfo).length) state.userInfo = d.userInfo;
+          if (Array.isArray(d.hiddenStickers) && d.hiddenStickers.length) state.hiddenStickers = d.hiddenStickers;
+          [
+            "stream", "stageOn", "multiOn", "idleOn", "ragOn", "memOn",
+            "cloudNoticeAck", "cloudNoMem", "agentOn", "actOpen",
+            "voiceAuto", "handsFree", "voiceMuted", "uiMin", "dockMini"
+          ].forEach(function (bk) {
+            if (typeof d[bk] === "boolean") state[bk] = d[bk];
+          });
+          applyActive();
+          voiceMuted = !!state.voiceMuted;
+          uiMin = !!state.uiMin;
+          dockMini = !!state.dockMini;
+          try {
+            localStorage.setItem(STORE, JSON.stringify(state));
+            if (typeof d.ppTransparentBg === "boolean") localStorage.setItem("pp_transparent_bg", d.ppTransparentBg ? "1" : "0");
+            if (typeof d.ppShowStage === "boolean") localStorage.setItem("pp_show_stage", d.ppShowStage ? "1" : "0");
+            if (typeof d.ppRunMode === "string" && d.ppRunMode) localStorage.setItem("pp_run_mode", d.ppRunMode);
+            if (d.ppChatSize && typeof d.ppChatSize === "object" && d.ppChatSize.w && d.ppChatSize.h) {
+              localStorage.setItem("pp_chat_size", JSON.stringify(d.ppChatSize));
+            }
+          } catch (e) { }
+          try { applyUiMode(); } catch (e) { }
+          try { renderModeBar(); } catch (e) { }
+          try { refreshStatus(); } catch (e) { }
+          try { syncSub(); } catch (e) { }
+          if (PANEL_ONLY === "setting") {
+            try { openSheet(); } catch (e) { }
+          }
+        } finally {
+          _settingsHydrating = false;
+        }
+        return true;
+      })
+      .catch(function () { return false; });
+  }
+
+  function save(opts) {
     try {
       // 设置窗口只负责"设置"：写入前先把聊天窗口最新的聊天记录/亲密度读回来，
       // 免得用启动时那份旧快照把新消息盖掉。
@@ -1605,6 +1762,10 @@
       }
       localStorage.setItem(STORE, JSON.stringify(state));
     } catch (e) { }
+    if (!_settingsHydrating) {
+      if (!_settingsHydrated && opts && opts.immediate) _settingsUserDirty = true;
+      syncSettingsToServer(!!(opts && opts.immediate));
+    }
   }
 
   /* ============================================================
@@ -1625,7 +1786,7 @@
   var tokenGaveUp = false;
   var tokenPromise = null;
   window.PUPPY_TOKEN_READY = function () {
-    var t = String(window.PUPPY_TOKEN || "");
+    var t = String(window.PUPPY_TOKEN || window.__PUPPY_TOKEN__ || "");
     if (t) PUPPY_TOKEN = t;
     tokenGaveUp = false;
     var list = tokenWaiters; tokenWaiters = [];
@@ -1634,7 +1795,7 @@
   function tokenReady() {
     // 注入可能发生在脚本之前（loaded 早于解析完的极端情况），先捞一次
     if (!PUPPY_TOKEN) {
-      var t0 = String(window.PUPPY_TOKEN || "");
+      var t0 = String(window.PUPPY_TOKEN || window.__PUPPY_TOKEN__ || "");
       if (t0) PUPPY_TOKEN = t0;
     }
     if (PUPPY_TOKEN) return Promise.resolve();
@@ -2799,7 +2960,7 @@
    * ============================================================ */
   var voiceJobs = [], voiceOn = false, voiceBusy = false, voiceTimer = 0;
   var voiceLastLine = "", voiceLastAt = 0;
-  var voicePaused = false, voiceCur = null, voiceMuted = false;
+  var voicePaused = false, voiceCur = null, voiceMuted = !!state.voiceMuted;
 
   var VOICE_INTENT_RULES = [
     ["greet", /回来|早上|晚安|好久|在吗|你好|嗨|欢迎|见/],
@@ -2924,10 +3085,17 @@
     voiceTip(null, job.line);
     var call = callSpeak(job.line, job.intent, job.mode || state.readMode);
     Promise.resolve(call).catch(function () { return null; }).then(function (r) {
-      // 没有能"念对这句"的引擎 / 重复句被去重：保持安静，不要假装在说话
+      // 没有能"念对这句"的引擎 / 重复句被去重：保持安静，并显示明确诊断。
       if (r && (r.silent || r.skipped)) {
+        if (r.silent && r.message) {
+          voiceTip(null, r.message);
+          try { toast(r.message); } catch (e) { }
+          setTimeout(voiceTipHide, 5000);
+        } else {
+          voiceTipHide();
+        }
         voiceBusy = false; voiceCur = null;
-        if (voiceJobs.length) voiceNext(); else { voiceTipHide(); maybeAutoListen(); }
+        if (voiceJobs.length) voiceNext(); else maybeAutoListen();
         return;
       }
       var sec = (r && r.duration) ? Number(r.duration) : estVoiceSeconds(job.line);
@@ -2948,6 +3116,8 @@
     micToggle: function () { toggleMic(); },
     voiceSet: function (on) {
       voiceMuted = !on;
+      state.voiceMuted = voiceMuted;
+      save({ immediate: true });
       if (voiceMuted) voiceStop();
       toast(on ? "语音输出：开" : "语音输出：关");
     }
@@ -5126,7 +5296,7 @@
       el.addEventListener("change", function () {
         state[it[1]][it[2]] = trim(el.value);
         applyActive();
-        save(); renderModeBar();
+        save({ immediate: true }); renderModeBar();
       });
     });
   })();
@@ -5161,7 +5331,9 @@
 
   function toggleVoiceOut() {
     voiceMuted = !voiceMuted;
+    state.voiceMuted = voiceMuted;
     if (voiceMuted) voiceStop();
+    save({ immediate: true });
     renderModeBar();
     toast(voiceMuted ? "语音输出已关" : "语音输出已开");
     if (!voiceMuted) voiceSay("汪！", { force: true });
@@ -5193,7 +5365,7 @@
     hkFetch();
     loadDayLog();
     loadErrors();
-    setMode(state.mode);
+    setMode(state.mode, { silent: true });
     // 设置不再是独立弹窗：直接在「设置」面板里展开
     if (openPanel !== "setting") setPanel("setting");
     else renderDock();
@@ -7601,13 +7773,30 @@
     + '<span class="v2-pill" id="v2PillVoice">语音：读取中</span>'
     + '<span class="v2-pill" id="v2PillMem">内存：-- MB</span>'
     + '<span class="v2-pill" id="v2PillSleep">记忆：读取中</span></div></div>'
-    + '<div class="field"><label>按原句试说（短句快取 → F5 → Windows 中文语音）</label>'
-    + '<div class="tip" id="v2NoGpuTip">正在检测 F5 与 Windows 原生语音…</div>'
-    + '<div class="voice-test-row"><input id="v2VoiceText" value="今天晚上十点零五分，我已经帮你打开网页了" '
+    + '<div class="field"><label>本地小狗克隆语音（短句快取 → 本地 RTX 5060 F5-TTS → 云端备用）</label>'
+    + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0">'
+    + '<span id="v2VoiceLamp" style="width:10px;height:10px;border-radius:50%;background:#9aa0a6;display:inline-block;flex:none"></span>'
+    + '<b id="v2VoiceState" style="font-size:12.5px">正在检测本地语音服务…</b>'
+    + '<button type="button" id="v2VoiceRestartBtn">一键重启本地语音服务</button></div>'
+    + '<div class="tip" id="v2NoGpuTip">正在检测本地 F5 与云端备用状态…</div>'
+    + '<div class="voice-test-row"><input id="v2VoiceText" value="今天晚上十点零五分，我用的是本地零费用的小狗克隆原声" '
     + 'aria-label="任意试说文字" placeholder="输入任意中文句子">'
     + '<button type="button" id="v2TestVoiceBtn">试说这句</button>'
     + '<button type="button" id="v2DiagBtn">语音体检</button></div>'
-    + '<div class="tip" id="v2VoiceResult" role="status" aria-live="polite"></div></div>'
+    + '<div class="tip" id="v2VoiceResult" role="status" aria-live="polite"></div>'
+    + '<details class="v2-acc"><summary>云端备用音色（按量计费，默认关闭）</summary>'
+    + '<label style="display:flex;align-items:center;gap:8px;font-weight:400;margin:6px 0">'
+    + '<input type="checkbox" id="v2CloudTtsEnabled"> 启用云端备用音色（仅在本地 F5 不可用时尝试，默认关闭）</label>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0">'
+    + '<select id="v2CloudProvider" style="padding:4px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.3)">'
+    + '<option value="siliconflow">SiliconFlow CosyVoice2-0.5B</option>'
+    + '<option value="fish_audio">Fish Audio</option></select>'
+    + '<input type="text" id="v2CloudVoice" placeholder="SiliconFlow 永久 voice URI" style="flex:1;min-width:200px;padding:4px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.3)">'
+    + '<input type="text" id="v2CloudRef" placeholder="Fish Audio reference_id" style="flex:1;min-width:170px;padding:4px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.3)"></div>'
+    + '<div class="tip" id="v2CloudTip">密钥只从环境变量 SILICONFLOW_API_KEY / FISH_AUDIO_API_KEY 读取，绝不写入日志、源码或接口响应。</div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">'
+    + '<button type="button" id="v2CloudSaveBtn">保存云端备用配置</button>'
+    + '<button type="button" id="v2CloudRefreshBtn">刷新云端状态</button></div></details></div>'
     + '<div class="field"><label>模型路由</label>'
     + '<div class="tip" id="v2UsageTip">用量统计加载中… <span id="v2CloudBadge">读取中</span></div></div>'
     + '<details class="v2-acc" open><summary>资源与低耗</summary>'
@@ -7771,20 +7960,57 @@
     }
     var rb = $("v2TriformRefresh");
     if (rb) rb.addEventListener("click", function () { _v2RenderTriform(); _v2Note("三态记忆统计已刷新"); });
+    var _v2VoicePollTimer = 0;
+    function _v2SetVoiceLamp(state, label, error) {
+      var lamp = $("v2VoiceLamp");
+      var txt = $("v2VoiceState");
+      var color = "#9aa0a6";
+      if (state === "ready") color = "#1a7f37";
+      else if (state === "starting") color = "#b26a00";
+      else if (state === "failed") color = "#b3261e";
+      if (lamp) lamp.style.background = color;
+      if (txt) txt.textContent = label || (state === "ready" ? "已就绪" : (state === "starting" ? "启动中…" : (state === "failed" ? ("启动失败：" + (error || "未知原因")) : "未启动")));
+    }
     function _v2LoadNoGpu() {
       fetch("/api/v2/nogpu/status").then(function (r) { return r.json(); }).then(function (st) {
         if (!st || !st.ok) return;
         var tip = $("v2NoGpuTip");
         if (tip) {
-          tip.textContent = (st.tip || "") + " ｜ 快取素材：" + (st.pack_wavs || 0)
-            + " 条 ｜ F5：" + (st.f5_ready ? "就绪" : (st.clone_configured ? "待启动" : "未配置"))
-            + " ｜ Windows 中文语音：" + (st.native_tts_available ? "可用" : "不可用");
+          tip.textContent = (st.tip || "") + " ｜ 快取素材：" + (st.pack_wavs || 0) + " 条"
+            + " ｜ 本地 F5：" + (st.f5_ready ? "已就绪" : (st.service_state === "starting" ? "启动中" : (st.service_state === "failed" ? "失败" : "未启动")))
+            + (st.service_error ? ("（" + st.service_error + "）") : "")
+            + " ｜ 云端备用：" + (st.cloud_enabled ? ("已开启（" + (st.cloud_provider || "") + "）") : "关闭（默认）")
+            + (st.voice_consent_required ? " ｜ 待确认声音克隆授权（聊天页首次弹窗）" : "");
+        }
+        _v2SetVoiceLamp(st.service_state || "off", st.service_label || "", st.service_error || "");
+        if (st.service_state === "starting" || st.service_state === "off") {
+          clearTimeout(_v2VoicePollTimer);
+          _v2VoicePollTimer = setTimeout(_v2LoadNoGpu, 2000);
         }
         document.querySelectorAll('input[name="v2NoGpuVoice"]').forEach(function (rd) {
           rd.checked = (rd.value === st.voice_mode);
         });
         if ($("v2PowerSave")) $("v2PowerSave").checked = !!st.power_save;
-      }).catch(function () { });
+        if ($("v2CloudTtsEnabled") && document.activeElement !== $("v2CloudTtsEnabled")) {
+          $("v2CloudTtsEnabled").checked = !!st.cloud_enabled;
+        }
+        if ($("v2CloudProvider") && document.activeElement !== $("v2CloudProvider")) {
+          $("v2CloudProvider").value = st.cloud_provider || "siliconflow";
+        }
+        if ($("v2CloudTip")) {
+          $("v2CloudTip").textContent = "密钥来源：" + (st.cloud_credential_source === "missing" ? "未检测到环境变量" : "环境变量（已隐藏明文）")
+            + " ｜ 通道：" + (st.cloud_configured ? "已配置" : "未配置")
+            + " ｜ 计费：按量计费，默认关闭";
+        }
+        if ($("v2CloudVoice") && document.activeElement !== $("v2CloudVoice") && !$("v2CloudVoice").value) {
+          $("v2CloudVoice").value = st.cloud_voice || "";
+        }
+        if ($("v2CloudRef") && document.activeElement !== $("v2CloudRef") && !$("v2CloudRef").value) {
+          $("v2CloudRef").value = st.cloud_reference_id || "";
+        }
+      }).catch(function () {
+        _v2SetVoiceLamp("failed", "状态读取失败", "无法连接本地语音服务");
+      });
     }
     document.querySelectorAll('input[name="v2NoGpuVoice"]').forEach(function (rd) {
       rd.addEventListener("change", function () {
@@ -7816,7 +8042,7 @@
       tv.addEventListener("click", function () {
         var sample = trim(($("v2VoiceText") || {}).value || "");
         if (!sample) { _v2Note("先输入任意一句想听的话"); return; }
-        if ($("v2VoiceResult")) $("v2VoiceResult").textContent = "正在按原句合成/朗读…";
+        if ($("v2VoiceResult")) $("v2VoiceResult").textContent = "正在按原句合成…";
         _v2Note("正在试说当前原句…");
         fetch("/api/v2/nogpu/test_voice", {
           method: "POST",
@@ -7833,6 +8059,52 @@
           _v2Note("试说请求失败");
         });
       });
+    }
+    var restartBtn = $("v2VoiceRestartBtn");
+    if (restartBtn) {
+      restartBtn.addEventListener("click", function () {
+        restartBtn.disabled = true;
+        if ($("v2VoiceResult")) $("v2VoiceResult").textContent = "正在重启本地小狗语音服务…";
+        _v2SetVoiceLamp("starting", "正在重启本地语音服务…", "");
+        fetch("/api/v2/voice/restart", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}"
+        }).then(function (r) { return r.json(); }).then(function (res) {
+          var msg = (res && res.message) || "已提交重启请求";
+          if ($("v2VoiceResult")) $("v2VoiceResult").textContent = msg;
+          _v2Note(msg);
+          setTimeout(_v2LoadNoGpu, 600);
+        }).catch(function () {
+          _v2Note("重启本地语音服务失败");
+          _v2SetVoiceLamp("failed", "重启失败", "接口请求失败");
+        }).then(function () { restartBtn.disabled = false; });
+      });
+    }
+    var cloudSave = $("v2CloudSaveBtn");
+    if (cloudSave) {
+      cloudSave.addEventListener("click", function () {
+        var payload = {
+          enabled: !!($("v2CloudTtsEnabled") && $("v2CloudTtsEnabled").checked),
+          provider: String(($("v2CloudProvider") || {}).value || "siliconflow"),
+          voice: String(($("v2CloudVoice") || {}).value || "").trim(),
+          reference_id: String(($("v2CloudRef") || {}).value || "").trim()
+        };
+        fetch("/api/v2/cloud_tts/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        }).then(function (r) { return r.json(); }).then(function (res) {
+          var msg = (res && res.message) || "云端备用配置已保存";
+          if ($("v2VoiceResult")) $("v2VoiceResult").textContent = msg;
+          _v2Note(msg);
+          _v2LoadNoGpu();
+        }).catch(function () { _v2Note("云端备用配置保存失败"); });
+      });
+    }
+    var cloudRefresh = $("v2CloudRefreshBtn");
+    if (cloudRefresh) {
+      cloudRefresh.addEventListener("click", function () { _v2LoadNoGpu(); _v2Note("已刷新语音与云端状态"); });
     }
     var db = $("v2DiagBtn");
     if (db) {
@@ -8015,6 +8287,7 @@
     if (tb) {
       tb.addEventListener("change", function () {
         localStorage.setItem("pp_transparent_bg", tb.checked ? "1" : "0");
+        syncSettingsToServer(true);
         _v2EnsureStage();
         _v2Note(tb.checked ? "已切换为透明背景立绘" : "已恢复卡片背景立绘");
       });
@@ -8023,6 +8296,7 @@
     if (sh) {
       sh.addEventListener("change", function () {
         localStorage.setItem("pp_show_stage", sh.checked ? "1" : "0");
+        syncSettingsToServer(true);
         _v2EnsureStage();
         _v2Note(sh.checked ? "已显示桌面互动小狗" : "已隐藏桌面互动小狗（更省内存）");
       });
@@ -8183,6 +8457,7 @@
       }).then(function (r) { return r.json(); }).then(function (res) {
         if (!res || !res.ok) { _v2Note((res && res.message) || "模式切换失败"); return; }
         localStorage.setItem("pp_run_mode", mode);
+        syncSettingsToServer(true);
         document.documentElement.setAttribute("data-eco", mode === "eco" ? "1" : "0");
         if ($("v2PillMode")) $("v2PillMode").textContent = "模式：" + (mode === "eco" ? "低能耗" : (mode === "super" ? "超级三态" : "标准"));
         _v2Note(res.message || "模式已切换");
@@ -8540,7 +8815,7 @@
     var fw = $("fileWarn");
     if (fw) fw.style.display = (location.protocol === "file:") ? "block" : "none";
   }
-  function setMode(mode) {
+  function setMode(mode, opts) {
     if (["local", "cloud", "demo", "brain"].indexOf(mode) < 0) mode = "brain";
     state.mode = mode;
     applyActive();                       // 当前生效的一套同步到 state，立刻生效
@@ -8556,7 +8831,9 @@
     };
     var tipEl = $("modeTip");
     if (tipEl) tipEl.textContent = tips[mode] || "";
-    save();                              // 切换即保存，重启后仍是选中的模式
+    if (!opts || !opts.silent) {
+      save({ immediate: true });         // 切换即保存，重启后仍是选中的模式
+    }
     refreshStatus();
     if (mode === "local" || mode === "cloud") pingProxy();
     renderModeBar();
@@ -8612,7 +8889,7 @@
     });
     state.userInfo = mem;
 
-    save(); closeSheet(); setMode(state.mode); pingProxy(); syncSub(); resetIdle(); toast("保存了");
+    save({ immediate: true }); closeSheet(); setMode(state.mode); pingProxy(); syncSub(); resetIdle(); toast("保存了");
   });
 
   $("restorePrompt").addEventListener("click", function () {
@@ -9251,6 +9528,7 @@
     (function clock() { var c = $("clock"); if (c) c.textContent = clockStr(); setTimeout(clock, 20000); })();
     detectFileProtocol();
     ui0Init();                 // UI-0：皮肤/主题/动效/相位预留（不改视觉）
+    hydrateSettingsFromServer(); // AG-6h：优先从外置 settings.json 回填已保存配置（防换端口/清缓存丢失）
     renderChips();
     autoGrow();
     renderAll();
@@ -9268,7 +9546,7 @@
     askVoiceConsentOnce();
     // 本机大脑：先探一下在不在，在的话由它主动开口打招呼
     checkBrain(function () { maybeGreet(); });
-    setMode(state.mode);
+    setMode(state.mode, { silent: true });
     renderModeBar();
     maybeCloudNotice();
     // 设置独立成窗：设置窗口里先把左导航+分页搭起来；聊天窗口则忽略旧的"设置面板"状态
@@ -9329,6 +9607,7 @@
     document.documentElement.style.setProperty("--pp-chat-w", cw + "px");
     document.documentElement.style.setProperty("--pp-chat-h", ch + "px");
     try { localStorage.setItem("pp_chat_size", JSON.stringify({ w: cw, h: ch })); } catch (e) { }
+    syncSettingsToServer(false);
     try {
       if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_window) {
         window.pywebview.api.resize_window(cw, ch);

@@ -169,7 +169,7 @@ def test_02_external_voice_pack_binding_and_f5_voices_dir(monkeypatch, tmp_path)
         sys.modules.pop("_ppn_legacy_v29_main", None)
 
 
-# ---------------- 3. 三层发声链（0ms 短句 -> F5-TTS 克隆 -> 永不哑巴兜底）与 F5 子进程回收 ----------------
+# ---------------- 3. 三层发声链（0ms 短句 -> 本地 F5-TTS -> 明确诊断，绝不系统语音）与 F5 子进程回收 ----------------
 
 def test_03_three_layer_voice_chain_and_f5_subprocess_cleanup(monkeypatch, tmp_path):
     data_dir = tmp_path / "ud_chain"
@@ -181,31 +181,32 @@ def test_03_three_layer_voice_chain_and_f5_subprocess_cleanup(monkeypatch, tmp_p
         speech.pack.auto_pick("小狗")
         speech.clone_always = True
         try:
-            sapi_lines: list[str] = []
-            monkeypatch.setattr(speech, "_sapi_speak", lambda text: (sapi_lines.append(text), True)[1])
+            assert speech.allow_sapi_fallback is False
+            assert speech.sapi_enabled is False
+            assert not hasattr(speech, "_sapi_speak")
             # 1) 第 1 层：命中短句 → pack-text 0ms 播报
             monkeypatch.setattr(speech.pack, "play_text", lambda p: (True, 0.35))
             r1 = speech.speak("好")
             assert r1["ok"] is True and r1["engine"] == "pack-text"
 
-            # 2) 第 2 层：F5-TTS 克隆在线 → clone 引擎渲染
+            # 2) 第 2 层：本地 F5-TTS 克隆在线 → engine 必须为 f5_tts
             monkeypatch.setattr(speech.clone, "ready", lambda: True)
             monkeypatch.setattr(speech.clone, "is_server_ready", lambda: True)
             monkeypatch.setattr(speech.clone, "speak", lambda t: {"ok": True, "engine": "clone", "voice": "小狗", "duration": 1.2})
             r2 = speech.speak("这是一句全新的任意对话内容测试")
-            assert r2["ok"] is True and r2["engine"] == "clone"
+            assert r2["ok"] is True and r2["engine"] == "f5_tts"
 
-            # 3) F5 失败 → Windows 原生语音精确朗读当前原句
+            # 3) F5 失败 → 只返回明确诊断，绝不播放 Windows 系统语音
             monkeypatch.setattr(speech.clone, "speak", lambda t: {"ok": False, "message": "timeout"})
             r3 = speech.speak("另一句测试真小狗原声兜底回落的对话内容")
-            assert r3["ok"] is True and r3["engine"] == "sapi-fallback"
-            assert sapi_lines[-1] == "另一句测试真小狗原声兜底回落的对话内容"
+            assert r3["ok"] is False and r3["silent"] is True and r3["engine"] == "unavailable"
+            assert "一键重启" in r3["message"]
 
-            # 即使没有短句包，系统语音仍能读出任意原句
+            # 即使没有短句包，也绝不触发系统机械音
             speech.pack.name = ""
             r4 = speech.speak("再测一次无短句包时绝不触发系统机械音")
-            assert r4["ok"] is True and r4["engine"] == "sapi-fallback"
-            assert sapi_lines[-1] == "再测一次无短句包时绝不触发系统机械音"
+            assert r4["ok"] is False and r4["silent"] is True and r4["engine"] == "unavailable"
+            assert "一键重启" in r4["message"]
         finally:
             speech.shutdown()
 

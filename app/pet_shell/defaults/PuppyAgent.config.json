@@ -12,6 +12,7 @@
       "model": "qwen-local-4b:latest",
       "num_ctx": 4096,
       "max_tokens": 160,
+      "casual_max_tokens": 96,
       "temperature": 0.7,
       "timeout": 8,
       "think": false,
@@ -22,6 +23,7 @@
       "model": "deepseek-chat",
       "api_key_env": "PUPPY_API_KEY",
       "max_tokens": 300,
+      "casual_max_tokens": 96,
       "timeout": 10,
       "thinking": false
     }

@@ -92,9 +92,19 @@ DEFAULTS: dict[str, Any] = {
     },
     "pet_window": {
         "size_preset": "medium",
+        "on_top": True,
     },
     "voice": {
         "muted": False,
+        "nfe_step": 12,
+        "speed": 1.15,
+        "cloud": {
+            "enabled": False,
+            "provider": "siliconflow",
+            "voice": "",
+            "reference_id": "",
+            "model": "",
+        },
     },
     "platform_hub": {
         "expose_status_api": False,

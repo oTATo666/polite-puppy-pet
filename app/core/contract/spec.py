@@ -442,6 +442,7 @@ CONTRACT_C_MANIFEST_LINES_KEY = "lines"
 CONTRACT_C_DEFAULT_PROFILE = "小狗"
 CONTRACT_C_LRU_MAX_ENTRIES = 200
 CONTRACT_C_LRU_MIN_ENTRIES = 10
+CONTRACT_C_LRU_MAX_BYTES = 200 * 1024 * 1024
 CONTRACT_C_LRU_SUBDIR = ".voice_cache/phrase_lru"
 CONTRACT_C_LRU_FILENAME_PREFIX = "lru_"
 CONTRACT_C_LRU_FILENAME_SUFFIX = ".wav"
@@ -450,8 +451,8 @@ CONTRACT_C_HIT_KINDS = (
     "phrase_bank",
     "lru_cache",
     "async_synth",
-    "system_speech",
-    "degraded_click",
+    "cloud_clone",
+    "unavailable",
     "muted",
     "miss",
     "empty",
@@ -460,8 +461,8 @@ CONTRACT_C_F5_DEGRADE_ORDER = (
     "phrase_bank",
     "lru_cache",
     "async_synth",
-    "system_speech",
-    "degraded_click",
+    "cloud_clone",
+    "unavailable",
 )
 
 # 高频交互短句归一化别名映射（招呼 / 点击反馈 / 番茄钟提醒 / 窗口 B 审批与导出反馈）
@@ -530,10 +531,14 @@ def validate_contract_c(phrase: Any = None) -> bool:
     order = CONTRACT_C_F5_DEGRADE_ORDER
     if order[:2] != ("phrase_bank", "lru_cache"):
         raise ContractViolation("契约 C：降级链前两级必须是 phrase_bank -> lru_cache")
-    if "system_speech" not in order or order.index("system_speech") >= order.index("degraded_click"):
-        raise ContractViolation("契约 C：系统语音必须位于音效降级之前")
-    if order[-1] != "degraded_click":
-        raise ContractViolation("契约 C：降级链末级必须是 degraded_click")
+    if "async_synth" not in order:
+        raise ContractViolation("契约 C：降级链必须包含本地 F5-TTS（async_synth）")
+    if "cloud_clone" in order and order.index("cloud_clone") <= order.index("async_synth"):
+        raise ContractViolation("契约 C：云端备用必须位于本地 F5-TTS 之后")
+    if order[-1] != "unavailable":
+        raise ContractViolation("契约 C：降级链末级必须是明确诊断（unavailable），绝不回落系统语音")
+    if "system_speech" in order or "degraded_click" in order:
+        raise ContractViolation("契约 C：禁止 Windows 系统语音与固定音效兜底")
     if len(set(order)) != len(order):
         raise ContractViolation("契约 C：降级链存在重复环节")
     if not set(order) <= set(CONTRACT_C_HIT_KINDS):
@@ -542,6 +547,8 @@ def validate_contract_c(phrase: Any = None) -> bool:
         raise ContractViolation("契约 C：LRU 上限与下限必须为正")
     if int(CONTRACT_C_LRU_MIN_ENTRIES) > int(CONTRACT_C_LRU_MAX_ENTRIES):
         raise ContractViolation("契约 C：LRU 下限不得超过上限")
+    if int(CONTRACT_C_LRU_MAX_BYTES) <= 0:
+        raise ContractViolation("契约 C：LRU 字节上限必须为正")
     if not CONTRACT_C_LRU_SUBDIR or CONTRACT_C_LRU_SUBDIR.startswith("/"):
         raise ContractViolation("契约 C：LRU 子目录必须是外置相对路径")
     for key, aliases in CONTRACT_C_PHRASE_ALIASES.items():
@@ -839,6 +846,7 @@ def contract_payload() -> Dict[str, Any]:
             "default_profile": CONTRACT_C_DEFAULT_PROFILE,
             "lru_max_entries": int(CONTRACT_C_LRU_MAX_ENTRIES),
             "lru_min_entries": int(CONTRACT_C_LRU_MIN_ENTRIES),
+            "lru_max_bytes": int(CONTRACT_C_LRU_MAX_BYTES),
             "lru_subdir": CONTRACT_C_LRU_SUBDIR,
             "lru_filename_prefix": CONTRACT_C_LRU_FILENAME_PREFIX,
             "lru_filename_suffix": CONTRACT_C_LRU_FILENAME_SUFFIX,

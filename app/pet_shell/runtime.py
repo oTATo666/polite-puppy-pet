@@ -73,7 +73,10 @@ ALLOWED_BRIDGE_METHODS: frozenset[str] = frozenset({
     "clear_mix",
     "import_skin_dir",
     "set_pet_size",
+    "set_pet_on_top",
     "set_voice_muted",
+    "set_voice_nfe_step",
+    "stop_voice",
     "get_health",
     "list_reports",
     "get_latest_report",
@@ -521,6 +524,10 @@ class GuiRuntime:
             overrides=skin_cfg.get("overrides"),
             bundled_skins_root=self.bundled_skins_dir,
         )
+        saved_form = str(skin_cfg.get("active_form") or "").strip()
+        if saved_form:
+            self.shell.skin.set_form(saved_form)
+        self._pet_on_top = bool(self.cfg.get("pet_window", {}).get("on_top", True))
 
         self.bridge: PetBridge | None = None
         self._asset_server = _LocalAssetServer(
@@ -719,6 +726,31 @@ class GuiRuntime:
         """即时调整窗口 A 尺寸（小 180 / 中 220 / 大 280），精确落位且保持透明无白底。"""
         self._apply_pet_client_size(size_px, reposition=True)
 
+    def set_pet_on_top(self, on_top: bool) -> None:
+        """同步窗口 A 置顶属性（重启后由 user_data/config.json 自动恢复）。"""
+        flag = bool(on_top)
+        self._pet_on_top = flag
+        win = self._pet_win
+        if win is None or self._exiting:
+            return
+        try:
+            win.on_top = flag
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("set_pet_on_top 失败：%s", type(exc).__name__)
+
+    def webview_storage_path(self) -> Path:
+        """返回并确保固定外置 WebView2 持久化目录（user_data/webview2）。"""
+        return paths.webview_storage_dir(self.data_dir)
+
+    def webview_start_kwargs(self) -> dict[str, Any]:
+        """构造 webview.start 参数：显式关闭无痕模式并固定外置 storage_path。"""
+        storage = self.webview_storage_path()
+        return {
+            "gui": "edgechromium",
+            "private_mode": False,
+            "storage_path": str(storage),
+        }
+
     def reset_windows(self) -> None:
         """托盘/菜单一键把双窗重置回主屏中心安全区（防丢窗兜底）。"""
         self.monitors = enumerate_monitors()
@@ -740,6 +772,19 @@ class GuiRuntime:
                 self._panel_win.resize(*DEFAULT_PANEL_SIZE)
                 self._panel_win.show()
                 self._panel_visible = True
+            if self.bridge is not None:
+                primary_id = self.monitor_infos[0].device_id if self.monitor_infos else ""
+                self.pet_rect = geo.Rect(pet_x, pet_y, pet_w, pet_h)
+                self.panel_rect = geo.Rect(panel_x, panel_y, DEFAULT_PANEL_SIZE[0], DEFAULT_PANEL_SIZE[1])
+                self.bridge.save_window_rect("pet", pet_x, pet_y, pet_w, pet_h, monitor_id=primary_id)
+                self.bridge.save_window_rect(
+                    "panel",
+                    panel_x,
+                    panel_y,
+                    DEFAULT_PANEL_SIZE[0],
+                    DEFAULT_PANEL_SIZE[1],
+                    monitor_id=primary_id,
+                )
         except Exception as exc:  # noqa: BLE001
             self.logger.warning("reset_windows 失败：%s", type(exc).__name__)
 
@@ -805,7 +850,10 @@ class GuiRuntime:
             return
         try:
             tok = json.dumps(self._legacy_host.api_token)
-            win.evaluate_js(f"window.__PUPPY_TOKEN__ = {tok};")
+            win.evaluate_js(
+                f"window.PUPPY_TOKEN = {tok}; window.__PUPPY_TOKEN__ = {tok};"
+                "if (typeof window.PUPPY_TOKEN_READY === 'function') window.PUPPY_TOKEN_READY();"
+            )
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -964,6 +1012,7 @@ class GuiRuntime:
             on_skin_changed=self._on_skin_changed,
             on_pick_zip=self._pick_zip_dialog,
             on_pet_resize=self.resize_pet,
+            on_pet_on_top=self.set_pet_on_top,
             on_pet_bubble=self.pet_bubble,
             on_pet_ui_state=self._on_pet_ui_state,
             data_dir_resolution=self.data_dir_resolution,
@@ -1026,7 +1075,7 @@ class GuiRuntime:
             y=self.pet_rect.y,
             frameless=True,
             transparent=True,
-            on_top=True,
+            on_top=self._pet_on_top,
             resizable=False,
             easy_drag=True,
             shadow=False,
@@ -1118,7 +1167,7 @@ class GuiRuntime:
                 self.bridge.start_status_server()
 
         try:
-            webview.start(_after_start, gui="edgechromium")
+            webview.start(_after_start, **self.webview_start_kwargs())
         finally:
             self.shutdown()
         return 0

@@ -97,13 +97,13 @@ def test_settings_are_four_pages_and_async_skills_have_terminal_state():
     assert "读取超时：可点「刷新 / 热重载」重试" in html
 
 
-def test_voice_player_free_text_uses_system_speech_before_fixed_click(monkeypatch, tmp_path):
+def test_voice_player_free_text_returns_diagnostic_instead_of_system_speech(monkeypatch, tmp_path):
     monkeypatch.delenv("VOICE_TTS_URL", raising=False)
+    monkeypatch.delenv("PUPPY_CLOUD_TTS_ENABLED", raising=False)
     vp = VoicePlayer(tmp_path, muted=False)
-    spoken: list[str] = []
-    monkeypatch.setattr(vp, "speak_system_exact", lambda text: (spoken.append(text), True)[1])
+    assert not hasattr(vp, "speak_system_exact")
     text = "今天晚上十点零五分，我已经帮你打开网页了"
     result = vp.play_or_synthesize(text, synthesize_fn=None)
-    assert result["ok"] is True and result["played"] is True
-    assert result["hit_kind"] == "system_speech"
-    assert spoken == [text]
+    assert result["ok"] is False and result["played"] is False
+    assert result["hit_kind"] == "unavailable" and result["engine"] == "unavailable"
+    assert "一键重启" in result["message"]

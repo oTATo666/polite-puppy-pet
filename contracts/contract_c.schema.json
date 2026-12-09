@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "x-contract-version": "ag8.v2",
-  "x-contract-fingerprint": "fdbef5c7ffa433ebab186304861bacdd8bd1a470a07566d181f1407ba40e5d50",
+  "x-contract-fingerprint": "939bcf1f9c5d96733710cd63192574bc53039b880fddfc20a1a43d908bd2419f",
   "x-contract-payload": {
     "contract_version": "ag8.v2",
     "a": {
@@ -203,6 +203,7 @@
       "default_profile": "小狗",
       "lru_max_entries": 200,
       "lru_min_entries": 10,
+      "lru_max_bytes": 209715200,
       "lru_subdir": ".voice_cache/phrase_lru",
       "lru_filename_prefix": "lru_",
       "lru_filename_suffix": ".wav",
@@ -211,8 +212,8 @@
         "phrase_bank",
         "lru_cache",
         "async_synth",
-        "system_speech",
-        "degraded_click",
+        "cloud_clone",
+        "unavailable",
         "muted",
         "miss",
         "empty"
@@ -221,8 +222,8 @@
         "phrase_bank",
         "lru_cache",
         "async_synth",
-        "system_speech",
-        "degraded_click"
+        "cloud_clone",
+        "unavailable"
       ],
       "phrase_aliases": {
         "你好": [
@@ -613,6 +614,7 @@
       "required": [
         "max_entries",
         "min_entries",
+        "max_bytes",
         "subdir",
         "filename_prefix",
         "filename_suffix",
@@ -626,6 +628,10 @@
         "min_entries": {
           "type": "integer",
           "const": 10
+        },
+        "max_bytes": {
+          "type": "integer",
+          "const": 209715200
         },
         "subdir": {
           "type": "string",
@@ -653,8 +659,8 @@
           "phrase_bank",
           "lru_cache",
           "async_synth",
-          "system_speech",
-          "degraded_click",
+          "cloud_clone",
+          "unavailable",
           "muted",
           "miss",
           "empty"
@@ -670,8 +676,8 @@
           "phrase_bank",
           "lru_cache",
           "async_synth",
-          "system_speech",
-          "degraded_click"
+          "cloud_clone",
+          "unavailable"
         ]
       }
     },

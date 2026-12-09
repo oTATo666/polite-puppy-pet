@@ -74,9 +74,8 @@ def _seed_puppy_voice_pack(data_dir: Path) -> Path:
     return vroot
 
 
-def test_01_unmatched_free_text_falls_back_to_exact_windows_speech(monkeypatch, tmp_path):
-    """F5 未就绪时，未命中短句的自由文本必须交给系统语音精确朗读。"""
-    monkeypatch.setenv("VOICE_ALLOW_SYSTEM", "1")
+def test_01_unmatched_free_text_never_falls_back_to_windows_speech(monkeypatch, tmp_path):
+    """F5 未就绪时，未命中短句的自由文本只返回诊断，绝不朗读 Windows 系统语音。"""
     monkeypatch.delenv("VOICE_TTS_URL", raising=False)
     data_dir = tmp_path / "ud_no_sapi"
     _seed_puppy_voice_pack(data_dir)
@@ -85,19 +84,15 @@ def test_01_unmatched_free_text_falls_back_to_exact_windows_speech(monkeypatch, 
         speech = mod.SpeechEngine()
         speech.pack.auto_pick("小狗")
         try:
-            assert speech.allow_sapi_fallback is True
-            assert speech.sapi_enabled is True
-            spoken: list[str] = []
-            monkeypatch.setattr(speech, "_sapi_speak", lambda text: (spoken.append(text), True)[1])
-            monkeypatch.setattr(mod, "launch_clone_service", lambda: False)
-            monkeypatch.setattr(speech.clone, "ready", lambda: True)
-            monkeypatch.setattr(speech.clone, "speak", lambda t: {"ok": False, "message": "warming"})
+            assert speech.allow_sapi_fallback is False
+            assert speech.sapi_enabled is False
+            assert not hasattr(speech, "_sapi_speak")
+            monkeypatch.setattr(mod, "launch_clone_service", lambda *a, **k: False)
             r1 = speech.speak("今天天气真不错呀，我们去公园散步吧")
-            assert r1["ok"] is True and r1["engine"] == "sapi-fallback"
-            assert spoken[-1] == "今天天气真不错呀，我们去公园散步吧"
-            r2 = speech.speak("好开心能见到你呀，主人", intent="greet")
-            assert r2["ok"] is True and r2["engine"] == "sapi-fallback"
-            assert spoken[-1] == "好开心能见到你呀，主人"
+            assert r1["ok"] is False and r1["silent"] is True
+            assert r1["engine"] == "unavailable"
+            assert "一键重启" in r1["message"]
+            assert "sapi" not in r1["engine"] and "system_speech" not in r1["engine"]
         finally:
             speech.shutdown()
     finally:

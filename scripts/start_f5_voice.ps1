@@ -71,10 +71,14 @@ if (Test-Path -LiteralPath $vocosSnaps) {
 }
 
 if (-not $env:HF_ENDPOINT) { $env:HF_ENDPOINT = 'https://hf-mirror.com' }
-if (-not $env:F5_NFE) { $env:F5_NFE = '8' }
+if (-not $env:F5_NFE) { $env:F5_NFE = '12' }
+if (-not $env:F5_SPEED) { $env:F5_SPEED = '1.15' }
 $env:F5_CACHE_DIR = Join-Path (Split-Path -Parent $VoicesDir) '.voice_cache'
 if ($hasF5 -and $hasVocos -and -not $env:HF_HUB_OFFLINE) {
     $env:HF_HUB_OFFLINE = '1'
+    if (-not $env:TRANSFORMERS_OFFLINE) { $env:TRANSFORMERS_OFFLINE = '1' }
+    if (-not $env:HF_DATASETS_OFFLINE) { $env:HF_DATASETS_OFFLINE = '1' }
+    if (-not $env:HF_HUB_DISABLE_TELEMETRY) { $env:HF_HUB_DISABLE_TELEMETRY = '1' }
 }
 
 $activeJson = Join-Path $VoicesDir 'active.json'

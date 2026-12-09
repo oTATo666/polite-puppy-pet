@@ -183,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("/api/brain", True),
                 ("/api/models", True),
                 ("/api/voices", True),
+                ("/api/settings", True),
             ]
             statuses: dict[str, int] = {}
             bodies: dict[str, str] = {}

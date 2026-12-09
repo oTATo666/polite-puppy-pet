@@ -36,6 +36,7 @@ from app.core.contract.spec import (
     CONTRACT_C_LRU_DIGEST_CHARS,
     CONTRACT_C_LRU_FILENAME_PREFIX,
     CONTRACT_C_LRU_FILENAME_SUFFIX,
+    CONTRACT_C_LRU_MAX_BYTES,
     CONTRACT_C_LRU_MAX_ENTRIES,
     CONTRACT_C_LRU_MIN_ENTRIES,
     CONTRACT_C_LRU_SUBDIR,
@@ -253,12 +254,13 @@ def _schema_c() -> Dict[str, Any]:
             "lru": {
                 "type": "object",
                 "required": [
-                    "max_entries", "min_entries", "subdir",
+                    "max_entries", "min_entries", "max_bytes", "subdir",
                     "filename_prefix", "filename_suffix", "digest_chars",
                 ],
                 "properties": {
                     "max_entries": {"type": "integer", "const": int(CONTRACT_C_LRU_MAX_ENTRIES)},
                     "min_entries": {"type": "integer", "const": int(CONTRACT_C_LRU_MIN_ENTRIES)},
+                    "max_bytes": {"type": "integer", "const": int(CONTRACT_C_LRU_MAX_BYTES)},
                     "subdir": {"type": "string", "const": CONTRACT_C_LRU_SUBDIR},
                     "filename_prefix": {"type": "string", "const": CONTRACT_C_LRU_FILENAME_PREFIX},
                     "filename_suffix": {"type": "string", "const": CONTRACT_C_LRU_FILENAME_SUFFIX},

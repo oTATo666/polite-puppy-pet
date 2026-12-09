@@ -69,6 +69,26 @@ BUILTIN_COMMANDS: list[dict[str, str]] = [
     {"id": "切换形态", "trigger": "/切换形态", "name": "切换三态人格", "desc": "用法：/切换形态 academy|miko|slugger（无参则轮切）", "kind": "builtin"},
 ]
 
+CASUAL_CHAT_MAX_TOKENS = 96
+_TOOL_OR_QUERY_HINTS: tuple[str, ...] = (
+    "查", "搜索", "检索", "读取", "文件", "目录", "路径", "代码", "报错", "异常",
+    "分析", "总结", "整理", "清单", "步骤", "方案", "详细", "展开", "对比", "表格",
+    "验包", "日报", "截图", "提醒", "打开", "计算", "音量", "剪贴板", "翻译",
+    "ppt", "PPT", "画图", "脚本", "报告", "日志", "配置", "解释", "教程", "为什么",
+)
+
+
+def is_tool_or_query_request(text: str, *, extra_skill: str = "") -> bool:
+    """区分「工具执行/深度查询」与「日常闲聊」，让普通聊天更快出首字且不截断任务输出。"""
+    if extra_skill:
+        return True
+    s = str(text or "").strip()
+    if not s:
+        return False
+    if s.startswith("/") or len(s) > 60:
+        return True
+    return any(hint in s for hint in _TOOL_OR_QUERY_HINTS)
+
 
 def split_bubbles(text: str, *, sep: str = CONTRACT_A_BUBBLE_SEPARATOR, max_bubbles: int = MAX_BUBBLES) -> list[str]:
     """按千逐 `||` 分条规则拆成气泡列表（最多 max_bubbles 条）。"""
@@ -209,7 +229,14 @@ class ChatEngine:
             out["cloud_allowed"] = False
         return out
 
-    def build_system_prompt(self, form: str, *, include_local_memory: bool = False, extra_skill: str = "") -> str:
+    def build_system_prompt(
+        self,
+        form: str,
+        *,
+        include_local_memory: bool = False,
+        extra_skill: str = "",
+        casual_chat: bool = False,
+    ) -> str:
         """构造三态系统提示词。
 
         严禁注入任何诺言（Promise）额度、待审批项或邮件正文（agent_input_privilege: FORBIDDEN）。
@@ -224,6 +251,11 @@ class ChatEngine:
             f"· 语感：{canon.get('voice', '短句直给')}",
             f"· 单条建议不超过 {int(prof.get('max_reply_chars', 80))} 字，多句用 || 分隔，最多 {MAX_BUBBLES} 条。",
         ]
+        if casual_chat:
+            lines.append(
+                "· 日常闲聊优先自然口语、简短直接：1~2句说完（共约15~45字），"
+                "少铺垫，不用标题、列表、Markdown或长篇解释。"
+            )
         if extra_skill:
             lines.append(f"# 技能参考\n{extra_skill[:600]}")
         if include_local_memory and not self.privacy["send_memory_to_cloud"]:
@@ -394,8 +426,9 @@ class ChatEngine:
         form: str = DEFAULT_FORM,
         session_id: int | None = None,
         tier_call_fn: Callable[[str, list, float], Any] | None = None,
+        on_delta: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """发送一条用户消息，按当前形态权限路由，返回分条气泡、路由徽章与事件统计。"""
+        """发送一条用户消息，按当前形态权限路由，支持流式 on_delta 边吐字边语音抢播。"""
         user_text = str(text or "").strip()
         if not user_text:
             return {"ok": False, "error": "消息不能为空"}
@@ -418,13 +451,19 @@ class ChatEngine:
             prefer_tier = "local"
             cloud_allowed = False
 
+        casual_chat = not is_tool_or_query_request(user_text, extra_skill=extra_skill)
         will_try_cloud = (prefer_tier == "cloud") and cloud_allowed
         system_prompt = self.build_system_prompt(
             form,
             include_local_memory=(not will_try_cloud),
             extra_skill=extra_skill,
+            casual_chat=casual_chat,
         )
         sanitized_user = redact_local_paths(user_text) if (will_try_cloud and self.privacy["redact_paths"]) else user_text
+
+        tier_cfg = self.router._tier_cfg("cloud" if will_try_cloud else "local")
+        casual_cap = int(tier_cfg.get("casual_max_tokens") or CASUAL_CHAT_MAX_TOKENS)
+        max_tokens = casual_cap if casual_chat else None
 
         t0 = time.monotonic()
         res = self.router.chat_tiered(
@@ -434,6 +473,8 @@ class ChatEngine:
             cloud_allowed=cloud_allowed,
             t0_fallback_fn=lambda: self._offline_reply(form, user_text),
             tier_call_fn=tier_call_fn or self._tier_call_fn,
+            max_tokens=max_tokens,
+            on_delta=on_delta,
         )
         elapsed_ms = int(res.get("elapsed_ms") or int((time.monotonic() - t0) * 1000))
         tier = str(res.get("tier") or "T0")
@@ -468,6 +509,7 @@ class ChatEngine:
             "tier": tier,
             "model": model,
             "badge": badge,
+            "casual_chat": casual_chat,
             "show_cloud_badge": self.privacy["show_cloud_badge"],
             "fallback": fallback,
             "latency_ms": elapsed_ms,

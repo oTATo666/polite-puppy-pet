@@ -28,6 +28,7 @@ SUBDIRS = (
     "songs",
     "verify_profiles",
     "logs",
+    "webview2",
 )
 
 
@@ -111,6 +112,13 @@ def db_path(data_dir: Path | str | None = None) -> Path:
 
 def config_path(data_dir: Path | str | None = None) -> Path:
     return data_path("config.json", data_dir=data_dir)
+
+
+def webview_storage_dir(data_dir: Path | str | None = None) -> Path:
+    """固定外置 WebView2 持久化目录（user_data/webview2），禁止落入 _internal/。"""
+    target = data_path("webview2", data_dir=data_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    return target
 
 
 def migrate_missing_files(src_dir: Path | str, dst_dir: Path | str) -> dict[str, int]:

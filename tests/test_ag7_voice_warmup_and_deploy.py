@@ -105,15 +105,16 @@ def test_01_phrase_normalization_high_freq_bank_lru_cache_and_degrade(monkeypatc
         assert saved is not None
     assert len(list(vp.lru_dir.glob("lru_*.wav"))) <= 10
 
-    # 无 F5 时未命中必须调用 Windows 原生语音精确朗读，而不是播固定音效
-    native_calls: list[str] = []
-    monkeypatch.setattr(vp, "speak_system_exact", lambda text: (native_calls.append(text), True)[1])
+    # 无 F5 时未命中只返回明确诊断，绝不调用 Windows 原生语音，也不播固定音效
     r_deg = vp.play_or_synthesize("完全陌生的一长段未缓存句子内容", synthesize_fn=None)
-    assert r_deg["ok"] is True and r_deg["played"] is True and r_deg["hit_kind"] == "system_speech"
-    assert native_calls == ["完全陌生的一长段未缓存句子内容"]
+    assert r_deg["ok"] is False and r_deg["played"] is False
+    assert r_deg["hit_kind"] == "unavailable" and r_deg["engine"] == "unavailable"
+    assert "一键重启" in r_deg["message"]
+    assert not hasattr(vp, "speak_system_exact")
 
     m = vp.metrics()
-    assert m["bank_hits"] >= 6 and m["lru_hits"] >= 1 and m["system_speech_hits"] >= 1
+    assert m["bank_hits"] >= 6 and m["lru_hits"] >= 1 and m["unavailable_hits"] >= 1
+    assert "system_speech_hits" not in m
     assert 0.0 < m["cache_hit_rate"] <= 1.0
 
 

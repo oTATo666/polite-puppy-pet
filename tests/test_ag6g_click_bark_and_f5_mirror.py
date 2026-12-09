@@ -88,8 +88,8 @@ def test_02_bridge_pet_bark_and_pet_html_hooks(monkeypatch, tmp_path):
     assert "draggedSinceDown" in html
 
 
-def test_03_f5_hf_mirror_env_and_warming_fallback_never_silent(monkeypatch, tmp_path):
-    """F5 启动环境含镜像；预热期自由文本由 Windows 原生语音精确兜底。"""
+def test_03_f5_hf_mirror_env_and_warming_never_uses_system_voice(monkeypatch, tmp_path):
+    """F5 启动环境含镜像；预热期自由文本只返回诊断，绝不使用 Windows 系统语音。"""
     _seed_v29_voice_profile(tmp_path)
     fake_py = tmp_path / "voice-clone-env" / "Scripts" / "python.exe"
     fake_py.parent.mkdir(parents=True, exist_ok=True)
@@ -117,18 +117,19 @@ def test_03_f5_hf_mirror_env_and_warming_fallback_never_silent(monkeypatch, tmp_
         assert captured["kw"]["env"].get("HF_ENDPOINT") == "https://hf-mirror.com"
         mod.stop_clone_service(timeout=0.5)
 
-        # F5 预热中（is_server_ready=False）：必须读出当前原句，不能播固定短句。
+        # F5 预热中（is_server_ready=False）：只返回诊断，绝不朗读系统语音。
         speech = mod.SpeechEngine()
         speech.pack.auto_pick("小狗")
         try:
-            spoken: list[str] = []
-            monkeypatch.setattr(speech, "_sapi_speak", lambda text: (spoken.append(text), True)[1])
+            assert speech.allow_sapi_fallback is False
+            assert not hasattr(speech, "_sapi_speak")
             monkeypatch.setattr(speech.clone, "ready", lambda: True)
             monkeypatch.setattr(speech.clone, "is_server_ready", lambda: False)
             monkeypatch.setattr(mod, "launch_clone_service", lambda force=False: True)
             out = speech.speak("这是一句在预热期间发出的测试聊天内容")
-            assert out["ok"] is True and out["engine"] == "sapi-fallback"
-            assert spoken == ["这是一句在预热期间发出的测试聊天内容"]
+            assert out["ok"] is False and out["silent"] is True
+            assert out["engine"] == "unavailable"
+            assert "一键重启" in out["message"]
         finally:
             speech.shutdown()
 

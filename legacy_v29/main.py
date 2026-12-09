@@ -7,7 +7,7 @@
 - 自带本地 HTTP 服务：静态文件 + /api/health + /api/models + /api/chat(SSE 代理)
   + /api/diary（读写 memory_diary.txt）
 - 前端同源请求 127.0.0.1，彻底绕开 CORS；另留一份 pywebview.api.chat 桥兜底
-- 语音输入：优先浏览器 Web Speech，不可用时自动降级 Windows 自带识别（SAPI）
+- 语音输入：优先浏览器 Web Speech，不可用时自动降级 Windows 自带识别（System.Speech）
 - 系统托盘 + 全局热键 + 右键菜单 + 开机自启
 """
 
@@ -1345,6 +1345,10 @@ def set_external_data_dir(path: Path | str) -> Path:
         identity.bind(CONFIG_FILE, _agent_persona_path())
     except Exception:
         pass
+    try:
+        load_external_dotenvs(root)
+    except Exception:
+        pass
     return root
 
 # N-24：身份名统一从 identity.py 取（settings.json 的 identity 优先，
@@ -1388,6 +1392,32 @@ def load_dotenv(path: Path) -> None:
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         os.environ.setdefault(key, value)
+
+
+def load_external_dotenvs(data_root: Path | None = None) -> list[str]:
+    """按外置数据目录优先顺序补读 .env（绝不覆盖已有环境变量，也不打印明文值）。
+
+    优先级：
+      1) user_data/v29_data/.env
+      2) user_data/.env
+      3) exe_dir()/.env
+    """
+    loaded: list[str] = []
+    seen: set[str] = set()
+    base = Path(data_root).expanduser().resolve() if data_root is not None else DATA_DIR
+    candidates = [base / ".env", base.parent / ".env", exe_dir() / ".env"]
+    for cand in candidates:
+        try:
+            resolved = str(cand.resolve())
+        except OSError:
+            resolved = str(cand)
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if cand.is_file():
+            load_dotenv(cand)
+            loaded.append(cand.name)
+    return loaded
 
 
 OLLAMA_DEFAULT_BASE = "http://127.0.0.1:11434/v1"
@@ -1754,47 +1784,62 @@ def setup_logging(debug: bool = False) -> None:
     log.info("Python %s | frozen=%s | root=%s", sys.version.split()[0], getattr(sys, "frozen", False), ROOT)
 
 
+_CONFIG_LOCK = threading.RLock()
+
+
 def load_config() -> dict[str, Any]:
-    try:
-        obj = json.loads(CONFIG_FILE.read_text("utf-8"))
-        return obj if isinstance(obj, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    with _CONFIG_LOCK:
+        try:
+            obj = json.loads(CONFIG_FILE.read_text("utf-8"))
+            return obj if isinstance(obj, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
 
 def save_config(cfg: dict[str, Any]) -> None:
     """写配置。用"各自独立的临时文件 + 重试替换"，避免两个实例/杀软抢同一个 .tmp。"""
-    try:
-        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        log.exception("保存配置失败（建目录）")
-        return
-
-    data = json.dumps(cfg, ensure_ascii=False, indent=2)
-    tmp = CONFIG_FILE.with_name(
-        f"{CONFIG_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-    )
-    try:
-        tmp.write_text(data, "utf-8")
-        for attempt in range(5):
-            try:
-                os.replace(tmp, CONFIG_FILE)
-                return
-            except PermissionError:
-                time.sleep(0.12 * (attempt + 1))
-    except OSError:
-        log.debug("写临时配置失败，改直接覆盖", exc_info=True)
-    finally:
+    with _CONFIG_LOCK:
         try:
-            tmp.unlink(missing_ok=True)
+            CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
         except OSError:
-            pass
+            log.exception("保存配置失败（建目录）")
+            return
 
-    # 最后兜底：直接覆盖（偶尔被占用也比丢配置强）
-    try:
-        CONFIG_FILE.write_text(data, "utf-8")
-    except OSError:
-        log.exception("保存配置失败")
+        out_cfg = dict(cfg) if isinstance(cfg, dict) else {}
+        # 防止旧版内存中的 PetApp.config 覆盖刚由 /api/settings 写入的 clientSettings
+        if "clientSettings" not in out_cfg and CONFIG_FILE.is_file():
+            try:
+                disk_obj = json.loads(CONFIG_FILE.read_text("utf-8"))
+                if isinstance(disk_obj, dict) and isinstance(disk_obj.get("clientSettings"), dict):
+                    out_cfg["clientSettings"] = disk_obj["clientSettings"]
+            except (OSError, ValueError):
+                pass
+
+        data = json.dumps(out_cfg, ensure_ascii=False, indent=2)
+        tmp = CONFIG_FILE.with_name(
+            f"{CONFIG_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            tmp.write_text(data, "utf-8")
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, CONFIG_FILE)
+                    return
+                except PermissionError:
+                    time.sleep(0.12 * (attempt + 1))
+        except OSError:
+            log.debug("写临时配置失败，改直接覆盖", exc_info=True)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        # 最后兜底：直接覆盖（偶尔被占用也比丢配置强）
+        try:
+            CONFIG_FILE.write_text(data, "utf-8")
+        except OSError:
+            log.exception("保存配置失败")
 
 
 # ---------------------------------------------------------------------------
@@ -4599,6 +4644,12 @@ _V2_CFG_DEFAULTS: dict[str, Any] = {
     "nogpu_power_save": False,
     "promise_bridge_enabled": False,
     "promise_core_url": "http://127.0.0.1:7100",
+    # 可选云端备用音色（按量计费，默认关闭；密钥只读环境变量，不落盘）
+    "cloud_tts_enabled": False,
+    "cloud_tts_provider": "siliconflow",
+    "cloud_tts_voice": "",
+    "cloud_tts_reference_id": "",
+    "cloud_tts_model": "",
 }
 _V2_ALLOWED_CONSTRAINTS = ("只读不改", "只起草不发送", "删除前先问", "禁止删除", "严禁外发")
 PROMISE_PET_TOKEN_HEADER = "X-Pet-Token"
@@ -4682,6 +4733,11 @@ def _v2_cfg_load() -> dict[str, Any]:
                             v = str(data[k] or "pack").strip()
                             if v in ("pack", "cloud_tts", "cpu_read"):
                                 cfg[k] = v
+                        elif k == "cloud_tts_provider":
+                            v = str(data[k] or "siliconflow").strip().lower()
+                            cfg[k] = v if v in ("siliconflow", "fish_audio") else "siliconflow"
+                        elif k in ("cloud_tts_voice", "cloud_tts_reference_id", "cloud_tts_model"):
+                            cfg[k] = str(data[k] or "").strip()[:512]
                         elif k == "promise_core_url":
                             try:
                                 cfg[k] = _validate_promise_core_url(str(data[k] or ""))
@@ -4740,6 +4796,11 @@ def _v2_cfg_set(payload: dict[str, Any]) -> dict[str, Any]:
                 v = str(payload[k] or "pack").strip()
                 if v in ("pack", "cloud_tts", "cpu_read"):
                     cfg[k] = v
+            elif k == "cloud_tts_provider":
+                v = str(payload[k] or "siliconflow").strip().lower()
+                cfg[k] = v if v in ("siliconflow", "fish_audio") else "siliconflow"
+            elif k in ("cloud_tts_voice", "cloud_tts_reference_id", "cloud_tts_model"):
+                cfg[k] = str(payload[k] or "").strip()[:512]
             elif k == "promise_core_url":
                 try:
                     cfg[k] = _validate_promise_core_url(str(payload[k] or ""))
@@ -5161,44 +5222,76 @@ def _v2_pc_killswitch(payload: dict[str, Any]) -> dict[str, Any]:
         "message": "已紧急熔断电脑控制（只允许纯对话）" if ks else "已恢复电脑控制权限",
     }
 
+def _cloud_tts_status() -> dict[str, Any]:
+    """云端备用音色的脱敏状态（默认关闭；绝不返回密钥）。"""
+    try:
+        from app.core.cloud_clone_tts import CloudCloneTTS
+
+        return CloudCloneTTS(settings_provider=_v2_cfg_load, logger=log).status()
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "enabled": False,
+            "provider": "siliconflow",
+            "configured": False,
+            "credential_source": "missing",
+            "billing": "按量计费",
+            "default_off": True,
+            "error": type(exc).__name__,
+        }
+
+
 def _v2_nogpu_status() -> dict[str, Any]:
-    """检测短句加速、F5 动态合成与 Windows 原生朗读的完整发声链。"""
+    """检测本地短句/LRU、本地 F5 真实服务状态与可选云端备用通道。"""
     cfg = _v2_cfg_load()
-    prof_dir = voices_dir() / "profiles" / "小狗"
+    prof = active_voice_profile()
+    prof_id = str(prof.get("id") or "小狗")
+    prof_dir = voices_dir() / "profiles" / prof_id
     wav_count = len(list(prof_dir.glob("*.wav"))) if prof_dir.is_dir() else 0
-    clone_url = (os.environ.get("VOICE_TTS_URL") or "").strip()
-    has_cloud_chat = bool(env_key())
-    app = _PET_APP
-    clone_ready = False
-    if app is not None and hasattr(app, "speech"):
-        try:
-            clone_ready = bool(app.speech.clone.is_server_ready())
-        except Exception:
-            clone_ready = False
+    svc = clone_service_status()
+    cloud = _cloud_tts_status()
+    ready = bool(svc.get("ready"))
+    if ready:
+        tip = "本地小狗克隆语音已就绪；新句子将按中文标点分句流水线合成，并写入 200 MB LRU 快取"
+    elif svc.get("state") == "starting":
+        tip = "本地小狗语音服务启动中；就绪后自动接管，绝不播放 Windows 系统语音"
+    elif svc.get("state") == "failed":
+        tip = f"本地小狗语音服务启动失败：{svc.get('error') or '未知原因'}；可点击「一键重启本地语音服务」"
+    else:
+        tip = "本地小狗语音服务未启动；点击「一键重启本地语音服务」，绝不播放 Windows 系统语音"
     return {
         "ok": True,
         "voice_mode": cfg.get("nogpu_voice_mode", "pack"),
         "power_save": bool(cfg.get("nogpu_power_save", False)),
         "pack_ready": wav_count > 0,
         "pack_wavs": wav_count,
-        "clone_configured": bool(clone_url),
-        "f5_ready": clone_ready,
-        "native_tts_available": sys.platform == "win32",
-        "native_tts_name": "Windows System.Speech（中文 Huihui / Yaoyao / Kangkang）",
-        "cloud_chat_ready": has_cloud_chat,
-        "dynamic_tts_ready": bool(clone_url or sys.platform == "win32"),
-        "fallback_order": ["短句 / LRU 快取", "F5-TTS 动态合成", "Windows 原生语音", "可诊断错误"],
+        "clone_configured": bool((os.environ.get("VOICE_TTS_URL") or "").strip() or default_clone_ready()),
+        "f5_ready": ready,
+        "service_state": svc.get("state") or "off",
+        "service_label": svc.get("label") or "",
+        "service_error": svc.get("error") or "",
+        "service_elapsed_s": svc.get("elapsed_s"),
+        "service_pid": svc.get("pid") or 0,
+        "service_log": svc.get("log") or _clone_log_rel(),
+        "cloud_enabled": bool(cloud.get("enabled")),
+        "cloud_provider": cloud.get("provider") or "siliconflow",
+        "cloud_configured": bool(cloud.get("configured")),
+        "cloud_credential_source": cloud.get("credential_source") or "missing",
+        "cloud_voice": cloud.get("voice") or "",
+        "cloud_reference_id": cloud.get("reference_id") or "",
+        "voice_consent_required": bool(_voice_consent_required()),
+        "fallback_order": [
+            "本地短句 / LRU 快取",
+            "本地 RTX 5060 F5-TTS",
+            "云端备用音色（按量计费，默认关闭）",
+            "明确诊断（绝不播放系统语音）",
+        ],
         "recommended": "pack",
-        "tip": (
-            "F5 已配置且就绪；自由句将动态合成并写入 LRU"
-            if clone_ready
-            else "F5 未就绪时自动用 Windows 中文语音朗读当前原句，固定语音包只做短句加速"
-        ),
+        "tip": tip,
     }
 
 
 def _v2_nogpu_apply(payload: dict[str, Any]) -> dict[str, Any]:
-    """应用无显卡（纯 CPU）补用方案并实时同步到语音引擎与外观配置。"""
+    """应用语音路由设置；系统语音永久禁用，本地 F5 始终优先。"""
     if not isinstance(payload, dict):
         return {"ok": False, "message": "参数格式不对"}
     patch: dict[str, Any] = {}
@@ -5210,24 +5303,16 @@ def _v2_nogpu_apply(payload: dict[str, Any]) -> dict[str, Any]:
     if patch:
         _v2_cfg_set(patch)
 
-    # 同步到运行中的 SpeechEngine（若已启动）
+    # 同步到运行中的 SpeechEngine（若已启动）：硬禁用系统语音
     app = _PET_APP
     if app is not None and hasattr(app, "speech"):
         sp = app.speech
-        sp.allow_sapi_fallback = True
-        sp.sapi_enabled = True
+        sp.allow_sapi_fallback = False
+        sp.sapi_enabled = False
         sp.strict_clone = False
         sp.read_mode = "read"
-        if mode == "cpu_read":
-            pass
-        elif mode == "pack":
-            if hasattr(sp, "pack") and not sp.pack.name:
-                sp.pack.set("小狗")
-        elif mode == "cloud_tts":
-            pass
-        elif mode == "voicestudio":
-            if hasattr(sp, "pack") and not sp.pack.name:
-                sp.pack.set("小狗")
+        if hasattr(sp, "pack") and not sp.pack.name:
+            sp.pack.set("小狗")
 
     # 若开启省电模式，同步把 UI 动效切为低耗静态
     if "power_save" in payload:
@@ -5238,13 +5323,48 @@ def _v2_nogpu_apply(payload: dict[str, Any]) -> dict[str, Any]:
 
     st = _v2_nogpu_status()
     labels = {
-        "pack": "短句快取 + 动态 F5 + Windows 原生保底",
-        "cloud_tts": "远程 F5 兼容接口 + Windows 原生保底",
-        "cpu_read": "短句快取 + Windows 原生动态朗读",
-        "voicestudio": "VoiceStudio 动态合成 + Windows 原生保底",
+        "pack": "本地短句/LRU + 本地 RTX 5060 F5-TTS",
+        "cloud_tts": "本地优先 + 云端备用（需在下方手动开启，默认关闭）",
+        "cpu_read": "本地短句/LRU + 本地 F5-TTS（不再使用系统语音）",
+        "voicestudio": "VoiceStudio 本地接口 + 本地 F5-TTS",
     }
     st["message"] = "已切换至：" + labels.get(st["voice_mode"], st["voice_mode"]) + ("（已开省电模式）" if st["power_save"] else "")
     return st
+
+
+def _cloud_tts_apply(payload: dict[str, Any]) -> dict[str, Any]:
+    """保存云端备用音色配置；默认关闭，只有显式勾选才会允许联网。"""
+    if not isinstance(payload, dict):
+        return {"ok": False, "message": "参数格式不对"}
+    enabled = bool(payload.get("enabled", False))
+    provider = str(payload.get("provider") or "siliconflow").strip().lower()
+    if provider not in ("siliconflow", "fish_audio"):
+        return {"ok": False, "message": "provider 仅支持 siliconflow / fish_audio"}
+    voice = str(payload.get("voice") or "").strip()[:512]
+    reference_id = str(payload.get("reference_id") or "").strip()[:512]
+    model = str(payload.get("model") or "").strip()[:160]
+    if enabled and provider == "siliconflow" and not voice:
+        return {"ok": False, "message": "启用 SiliconFlow 前必须填写永久 voice URI"}
+    if enabled and provider == "fish_audio" and not reference_id:
+        return {"ok": False, "message": "启用 Fish Audio 前必须填写 reference_id"}
+    _v2_cfg_set(
+        {
+            "cloud_tts_enabled": enabled,
+            "cloud_tts_provider": provider,
+            "cloud_tts_voice": voice,
+            "cloud_tts_reference_id": reference_id,
+            "cloud_tts_model": model,
+        }
+    )
+    cloud = _cloud_tts_status()
+    if not enabled:
+        message = "云端备用音色已关闭（默认状态，零外网请求）"
+    elif not cloud.get("configured"):
+        message = "已保存，但未检测到凭据环境变量（SILICONFLOW_API_KEY / FISH_AUDIO_API_KEY），暂不会发起云端请求"
+    else:
+        message = f"云端备用音色已启用（{provider}，按量计费）"
+    return {"ok": True, "message": message, "cloud": cloud, "status": _v2_nogpu_status()}
+
 
 
 
@@ -5861,6 +5981,195 @@ def _ui_prefs_set(payload: dict) -> dict[str, Any]:
             except Exception as exc:
                 log.debug("关闭自动形态还原推送失败：%s", exc)
     return {"ok": True, "prefs": prefs}
+
+
+_CLIENT_VALID_MODES = ("local", "cloud", "brain", "demo")
+_CLIENT_VALID_READ_MODES = ("read", "clone", "intent")
+_CLIENT_VALID_PANELS = ("", "chat", "voice", "album", "setting")
+_CLIENT_BOOL_KEYS = (
+    "stream",
+    "stageOn",
+    "multiOn",
+    "idleOn",
+    "ragOn",
+    "memOn",
+    "cloudNoticeAck",
+    "cloudNoMem",
+    "agentOn",
+    "actOpen",
+    "voiceAuto",
+    "handsFree",
+    "voiceMuted",
+    "uiMin",
+    "dockMini",
+    "ppTransparentBg",
+    "ppShowStage",
+)
+
+
+def _sanitize_client_settings_patch(payload: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    """白名单规范化前端设置增量（严禁在日志或异常中打印明文 API Key）。"""
+    out: dict[str, Any] = {}
+    if "mode" in payload:
+        m = str(payload.get("mode") or "").strip().lower()
+        if m in _CLIENT_VALID_MODES:
+            out["mode"] = m
+    if "localCfg" in payload and isinstance(payload.get("localCfg"), dict):
+        prev_l = existing.get("localCfg") if isinstance(existing.get("localCfg"), dict) else {}
+        src_l = payload["localCfg"]
+        merged_l = {
+            "baseUrl": str(prev_l.get("baseUrl") or "").strip()[:512],
+            "model": str(prev_l.get("model") or "").strip()[:200],
+        }
+        if "baseUrl" in src_l:
+            merged_l["baseUrl"] = str(src_l.get("baseUrl") or "").strip()[:512]
+        if "model" in src_l:
+            merged_l["model"] = str(src_l.get("model") or "").strip()[:200]
+        out["localCfg"] = merged_l
+    if "cloudCfg" in payload and isinstance(payload.get("cloudCfg"), dict):
+        prev_c = existing.get("cloudCfg") if isinstance(existing.get("cloudCfg"), dict) else {}
+        src_c = payload["cloudCfg"]
+        merged_c = {
+            "baseUrl": str(prev_c.get("baseUrl") or "").strip()[:512],
+            "model": str(prev_c.get("model") or "").strip()[:200],
+            "apiKey": str(prev_c.get("apiKey") or "").strip()[:512],
+        }
+        if "baseUrl" in src_c:
+            merged_c["baseUrl"] = str(src_c.get("baseUrl") or "").strip()[:512]
+        if "model" in src_c:
+            merged_c["model"] = str(src_c.get("model") or "").strip()[:200]
+        if "apiKey" in src_c:
+            merged_c["apiKey"] = str(src_c.get("apiKey") or "").strip()[:512]
+        out["cloudCfg"] = merged_c
+    if "baseUrl" in payload:
+        out["baseUrl"] = str(payload.get("baseUrl") or "").strip()[:512]
+    if "model" in payload:
+        out["model"] = str(payload.get("model") or "").strip()[:200]
+    if "apiKey" in payload:
+        out["apiKey"] = str(payload.get("apiKey") or "").strip()[:512]
+    if "temperature" in payload:
+        try:
+            out["temperature"] = round(min(2.0, max(0.0, float(payload["temperature"]))), 3)
+        except (TypeError, ValueError):
+            pass
+    if "maxTokens" in payload:
+        try:
+            out["maxTokens"] = min(8192, max(16, int(payload["maxTokens"])))
+        except (TypeError, ValueError):
+            pass
+    if "idleMin" in payload:
+        try:
+            out["idleMin"] = min(60, max(1, int(payload["idleMin"])))
+        except (TypeError, ValueError):
+            pass
+    if "intimacy" in payload:
+        try:
+            out["intimacy"] = max(0, int(round(float(payload["intimacy"]))))
+        except (TypeError, ValueError):
+            pass
+    if "prompt" in payload:
+        out["prompt"] = str(payload.get("prompt") or "")[:16000]
+    if "readMode" in payload:
+        rm = str(payload.get("readMode") or "").strip().lower()
+        if rm in _CLIENT_VALID_READ_MODES:
+            out["readMode"] = rm
+    if "openPanel" in payload:
+        op = str(payload.get("openPanel") or "").strip().lower()
+        if op in _CLIENT_VALID_PANELS:
+            out["openPanel"] = op
+    if "ppRunMode" in payload:
+        prm = str(payload.get("ppRunMode") or "").strip()[:32]
+        if prm:
+            out["ppRunMode"] = prm
+    if "ppChatSize" in payload:
+        sz = payload.get("ppChatSize")
+        if sz is None:
+            out["ppChatSize"] = None
+        elif isinstance(sz, dict):
+            try:
+                out["ppChatSize"] = {
+                    "w": min(1200, max(360, int(sz.get("w") or 560))),
+                    "h": min(1200, max(480, int(sz.get("h") or 820))),
+                }
+            except (TypeError, ValueError):
+                pass
+    if "userInfo" in payload and isinstance(payload.get("userInfo"), dict):
+        ui_clean: dict[str, str] = {}
+        for k, v in list(payload["userInfo"].items())[:64]:
+            ks = str(k or "").strip()[:64]
+            vs = str(v or "").strip()[:256]
+            if ks:
+                ui_clean[ks] = vs
+        out["userInfo"] = ui_clean
+    if "hiddenStickers" in payload and isinstance(payload.get("hiddenStickers"), list):
+        out["hiddenStickers"] = [
+            str(x).strip()[:120] for x in payload["hiddenStickers"][:200] if str(x or "").strip()
+        ]
+    for bk in _CLIENT_BOOL_KEYS:
+        if bk in payload and isinstance(payload.get(bk), bool):
+            out[bk] = payload[bk]
+    return out
+
+
+def _client_settings_get() -> dict[str, Any]:
+    """读取外置 user_data/v29_data/settings.json 中持久化的前端配置（AG-6h）。"""
+    cfg = load_config()
+    saved = cfg.get("clientSettings")
+    settings = dict(saved) if isinstance(saved, dict) else {}
+    cloud_cfg = settings.get("cloudCfg") if isinstance(settings.get("cloudCfg"), dict) else {}
+    has_key = bool(str(cloud_cfg.get("apiKey") or settings.get("apiKey") or "").strip())
+    return {
+        "ok": True,
+        "initialized": bool(settings),
+        "settings": settings,
+        "hasApiKey": has_key,
+        "envHints": {
+            "hasEnvKey": bool(env_key()),
+            "localBaseUrl": env_base_url(),
+            "envModel": env_model(),
+        },
+    }
+
+
+def _client_settings_set(payload: dict[str, Any]) -> dict[str, Any]:
+    """将前端模型/语音/人设/界面偏好原子持久化至外置 settings.json（绝不打印明文 Key）。"""
+    if not isinstance(payload, dict):
+        return {"ok": False, "message": "参数格式不对"}
+    src = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
+    with _CONFIG_LOCK:
+        cfg = load_config()
+        existing = cfg.get("clientSettings") if isinstance(cfg.get("clientSettings"), dict) else {}
+        updates = _sanitize_client_settings_patch(src, existing)
+        merged = dict(existing)
+        merged.update(updates)
+        cfg["clientSettings"] = merged
+        if "readMode" in updates:
+            cfg["read_mode"] = updates["readMode"]
+        save_config(cfg)
+
+    app = globals().get("_ACTIVE_APP")
+    if app is not None:
+        try:
+            if isinstance(getattr(app, "config", None), dict):
+                app.config["clientSettings"] = dict(merged)
+                if "readMode" in updates:
+                    app.config["read_mode"] = updates["readMode"]
+            if "readMode" in updates and hasattr(app, "speech"):
+                app.speech.read_mode = updates["readMode"]
+        except Exception:
+            pass
+
+    safe_fields = sorted(
+        k for k in updates.keys()
+        if not any(tok in k.lower() for tok in ("key", "token", "secret", "password"))
+    )
+    log.info(
+        "[ag6h] 前端配置已原子落盘：mode=%s updated_count=%d safe_fields=%s",
+        merged.get("mode", ""),
+        len(updates),
+        ",".join(safe_fields),
+    )
+    return _client_settings_get()
 
 
 # ---------------------------------------------------------------- 批次 C：三形态后端接线（仅内存临时形态，不写 settings.json）
@@ -6507,6 +6816,14 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": False, "message": str(exc)})
             return
 
+        # ---- AG-6h：前端全量配置外置 settings.json 持久化读取 ----
+        if path == "/api/settings":
+            try:
+                self._send_json(200, _client_settings_get())
+            except Exception as exc:
+                self._send_json(200, {"ok": False, "message": str(exc)})
+            return
+
         # ---- AG-8：设置页 Agent 页数据 ----
         if path == "/api/agent/config":
             try:
@@ -6587,6 +6904,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/v2/nogpu/status":
             self._send_json(200, _v2_nogpu_status())
+            return
+        if path == "/api/v2/cloud_tts/status":
+            self._send_json(200, {"ok": True, "cloud": _cloud_tts_status()})
             return
         if path == "/api/v2/skills":
             self._send_json(200, _v2_skills_list())
@@ -6868,13 +7188,14 @@ class _Handler(BaseHTTPRequestHandler):
                          "/api/agent/call", "/api/agent/restore",
                          "/api/agent/act",
                          "/api/agent/reload", "/api/agent/persona/save",
-                         "/api/ui/prefs",
+                         "/api/ui/prefs", "/api/settings",
                          "/api/sleep/start", "/api/sleep/wake",
                          "/api/sleep/rollback", "/api/sleep/config",
                          "/api/sleep/inbox/ack",
                          "/api/v2/config", "/api/v2/reflector/test",
                          "/api/v2/pc/killswitch", "/api/rt/mode",
                          "/api/v2/nogpu/apply", "/api/v2/nogpu/test_voice",
+                         "/api/v2/voice/restart", "/api/v2/cloud_tts/apply",
                          "/api/v2/skills/toggle", "/api/v2/skills/reload",
                          "/api/v2/voicestudio/apply", "/api/v2/perf/reclaim",
                          "/api/v2/super/council", "/api/v2/mode/switch",
@@ -6978,8 +7299,8 @@ class _Handler(BaseHTTPRequestHandler):
                 # 独立 HTTP 测试模式：直接实例化引擎验证（零崩溃）
                 eng = SpeechEngine()
                 eng.strict_clone = False
-                eng.sapi_enabled = True
-                eng.allow_sapi_fallback = True
+                eng.allow_sapi_fallback = False
+                eng.sapi_enabled = False
                 if not eng.pack.name:
                     eng.pack.name = "小狗"
                 res = eng.speak(sample, intent="chat", mode="read")
@@ -6991,12 +7312,20 @@ class _Handler(BaseHTTPRequestHandler):
                 "engine": engine,
                 "voice": res.get("voice", ""),
                 "fallback": res.get("fallback", ""),
+                "silent": bool(res.get("silent")),
+                "service": clone_service_status(),
                 "message": (
                     f"已按原句发声（{engine or mode}）"
                     if ok
-                    else str(res.get("message") or "动态合成与系统语音均不可用")
+                    else str(res.get("message") or LOCAL_VOICE_UNAVAILABLE_MESSAGE)
                 ),
             })
+            return
+        if route == "/api/v2/voice/restart":
+            self._send_json(200, restart_clone_service())
+            return
+        if route == "/api/v2/cloud_tts/apply":
+            self._send_json(200, _cloud_tts_apply(payload))
             return
         if route == "/api/v2/skills/toggle":
             self._send_json(200, _v2_skills_toggle(payload))
@@ -7129,6 +7458,16 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 log.exception("UI 外观偏好保存失败")
                 self._send_json(200, {"ok": False, "message": str(exc)})
+            return
+
+        # ---- AG-6h：前端全量配置外置 settings.json 持久化写入 ----
+        if route == "/api/settings":
+            try:
+                res = _client_settings_set(payload)
+                self._send_json(200 if res.get("ok") else 400, res)
+            except Exception as exc:
+                log.warning("前端配置保存失败：%s", type(exc).__name__)
+                self._send_json(200, {"ok": False, "message": "配置保存失败"})
             return
 
         # ---- AG-8：设置页 Agent 页写入 ----
@@ -9854,7 +10193,7 @@ PET_HTML = r"""<!doctype html>
   }
 
   /* ============================================================
-   * 4. 说话（气泡 + SAPI 语音）
+   * 4. 说话（气泡 + 本地 F5-TTS）
    * ============================================================ */
   var sayQueue = [], saying = false, sayGen = 0;
 
@@ -11283,7 +11622,8 @@ def load_system_speech() -> bool:
     """加载 System.Speech。
 
     这台机器上 clr.AddReference("System.Speech") 会抛 FileNotFoundException，
-    但 dll 确实躺在 GAC_MSIL 下；按完整路径再试一次就能用，语音识别和合成都是。
+    但 dll 确实躺在 GAC_MSIL 下；按完整路径再试一次就能用（仅用于 macOS/Windows 语音识别，
+    系统语音合成已永久禁用）。
     """
     try:
         import clr  # type: ignore
@@ -11373,32 +11713,10 @@ def voice_diag() -> dict[str, Any]:
         info["pythonnet"] = False
         info["pythonnet_error"] = str(exc)
 
-    info["system_speech"] = bool(load_system_speech())
-
-    try:
-        from System.Speech.Synthesis import SpeechSynthesizer  # type: ignore
-
-        synth = SpeechSynthesizer()
-        try:
-            synth.SetOutputToNull()
-        except Exception:
-            pass
-        voices = []
-        for item in synth.GetInstalledVoices():
-            try:
-                if not item.Enabled:
-                    continue
-                v = item.VoiceInfo
-                voices.append(f"{v.Name}|{v.Culture.Name}")
-            except Exception:
-                continue
-        synth.Dispose()
-        info["tts_voices"] = voices
-        info["tts_zh"] = any("zh" in v.lower() or "chinese" in v.lower() for v in voices)
-    except Exception as exc:
-        info["tts_voices"] = []
-        info["tts_zh"] = False
-        info["tts_error"] = str(exc)
+    info["system_speech_assembly"] = bool(load_system_speech())
+    info["tts_disabled"] = "Windows 系统语音已永久禁用（仅本地 F5 / 可选云端备用）"
+    info["tts_voices"] = []
+    info["tts_zh"] = False
 
     try:
         from System.Speech.Recognition import (  # type: ignore
@@ -12119,7 +12437,56 @@ def _port_listening(host: str, port: int) -> bool:
 
 
 _CLONE_SERVER_PROC: subprocess.Popen | None = None
+_CLONE_LOG_FH: Any = None
+_CLONE_WATCHDOG: threading.Thread | None = None
+_CLONE_LOCK = threading.RLock()
+_CLONE_STOPPED = threading.Event()
+_CLONE_START_TIMEOUT_S = 45.0
+_CLONE_STATE: dict[str, Any] = {
+    "state": "off",
+    "started_perf": 0.0,
+    "started_at": 0.0,
+    "ready_at": 0.0,
+    "elapsed_s": None,
+    "error": "",
+    "pid": 0,
+    "log": "",
+    "health": {},
+}
 DEFAULT_LOCAL_F5_URL = "http://127.0.0.1:9880/v1/audio/speech"
+LOCAL_VOICE_UNAVAILABLE_MESSAGE = (
+    "本地小狗语音服务未启动，请点击「一键重启本地语音服务」；"
+    "诊断日志见 user_data/logs/f5_server.log"
+)
+
+
+def _clone_log_path() -> Path:
+    """F5 子进程真实 stdout/stderr 的外置日志（Next 下为 user_data/logs/f5_server.log）。"""
+    return DATA_DIR.parent / "logs" / "f5_server.log"
+
+
+def _clone_log_rel() -> str:
+    try:
+        return str(_clone_log_path().relative_to(DATA_DIR.parent))
+    except ValueError:
+        return _clone_log_path().name
+
+
+def _clone_log_tail(lines: int = 8) -> str:
+    try:
+        raw = _clone_log_path().read_text("utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    tail = [ln.strip() for ln in raw[-max(1, lines):] if ln.strip()]
+    return " | ".join(tail)[-600:]
+
+
+def _set_clone_state(state: str, **extra: Any) -> None:
+    with _CLONE_LOCK:
+        _CLONE_STATE["state"] = str(state)
+        if state in ("starting", "ready", "failed", "off"):
+            _CLONE_STATE["error"] = str(extra.pop("error", "") or "")
+        _CLONE_STATE.update(extra)
 
 
 def _active_ref_wav() -> Path | None:
@@ -12163,76 +12530,232 @@ def auto_configure_clone_tts() -> str:
     return ""
 
 
+def _clone_health(url: str, timeout: float = 0.8) -> tuple[bool, dict[str, Any], str]:
+    """探测本地 F5 /health，返回 (是否 ready, 健康数据, 错误原因)。"""
+    try:
+        host, port = _split_tts_url(url)
+    except ValueError as exc:
+        return False, {}, f"无效的 F5 地址：{exc}"
+    if host not in ("127.0.0.1", "localhost"):
+        return False, {}, "F5 地址不是本机回环"
+    if not _port_listening(host, port):
+        return False, {}, "端口未监听"
+    base = url.split("/v1/")[0].split("/tts")[0]
+    try:
+        with _loopback_opener().open(base + "/health", timeout=max(0.2, float(timeout))) as resp:
+            data = json.loads(resp.read().decode("utf-8") or "{}")
+    except Exception as exc:  # noqa: BLE001
+        return False, {}, f"健康检查失败：{type(exc).__name__}"
+    if not isinstance(data, dict):
+        return False, {}, "健康检查返回非 JSON 对象"
+    ready = bool(data.get("ready"))
+    return ready, data, "" if ready else str(data.get("error") or "模型预热中")
+
+
 def clone_service_status() -> dict[str, Any]:
-    """查询本地 F5 克隆服务状态，供窗口 B 状态条展示「预热中… → 已就绪（小狗克隆声）」。"""
+    """返回本地 F5 真实服务状态（已就绪 / 启动中 / 失败原因），供设置页状态灯使用。"""
+    with _CLONE_LOCK:
+        snap = dict(_CLONE_STATE)
+        proc = _CLONE_SERVER_PROC
+        proc_alive = proc is not None and proc.poll() is None
+        pid = int(proc.pid) if proc_alive and proc is not None else int(snap.get("pid") or 0)
+        started_perf = float(snap.get("started_perf") or 0.0)
     url = (os.environ.get("VOICE_TTS_URL") or "").strip()
     if not url and default_clone_ready():
         url = DEFAULT_LOCAL_F5_URL
     prof_name = str(active_voice_profile().get("name") or active_voice_profile().get("id") or "小狗")
-    proc_alive = _CLONE_SERVER_PROC is not None and _CLONE_SERVER_PROC.poll() is None
+    elapsed = round(time.monotonic() - started_perf, 2) if started_perf > 0 else None
+
     if not url:
+        state = "failed" if snap.get("state") == "failed" else "off"
+        error = str(snap.get("error") or "")
         return {
-            "state": "off",
-            "label": f"{prof_name}原声短句包模式",
+            "state": state,
+            "label": (
+                f"启动失败：{error[:160]}"
+                if state == "failed"
+                else "本地语音服务未配置（缺少 voice-clone-env / ref.wav / f5_server.py）"
+            ),
             "up": False,
             "ready": False,
             "url": "",
             "voice": prof_name,
+            "error": error,
+            "elapsed_s": elapsed,
+            "pid": pid,
+            "log": _clone_log_rel(),
         }
-    try:
-        host, port = _split_tts_url(url)
-    except ValueError:
-        return {"state": "off", "label": f"{prof_name}原声短句包模式", "up": False, "ready": False, "url": url, "voice": prof_name}
-    if host in ("127.0.0.1", "localhost") and _port_listening(host, port):
-        try:
-            base = url.split("/v1/")[0].split("/tts")[0]
-            with _loopback_opener().open(base + "/health", timeout=1.5) as resp:
-                hd = json.loads(resp.read().decode("utf-8") or "{}")
-            if hd.get("ready"):
-                return {
-                    "state": "ready",
-                    "label": f"已就绪（{prof_name}克隆声）",
-                    "up": True,
-                    "ready": True,
-                    "url": url,
-                    "voice": prof_name,
-                    "device": hd.get("device") or "",
-                }
-            return {
-                "state": "warming",
-                "label": "克隆语音预热中…",
-                "up": True,
-                "ready": False,
-                "url": url,
-                "voice": prof_name,
-                "error": hd.get("error") or "",
-            }
-        except Exception:
-            return {
-                "state": "warming",
-                "label": "克隆语音预热中…",
-                "up": True,
-                "ready": False,
-                "url": url,
-                "voice": prof_name,
-            }
-    if proc_alive:
+
+    ready, health, health_err = _clone_health(url)
+    if ready:
+        if snap.get("state") != "ready" or not snap.get("ready_at"):
+            _set_clone_state(
+                "ready",
+                ready_at=time.time(),
+                elapsed_s=elapsed,
+                pid=pid,
+                health=health,
+                error="",
+            )
         return {
-            "state": "warming",
-            "label": "克隆语音预热中…",
+            "state": "ready",
+            "label": f"已就绪（{prof_name}克隆声）",
+            "up": True,
+            "ready": True,
+            "url": url,
+            "voice": prof_name,
+            "device": health.get("device") or "",
+            "error": "",
+            "elapsed_s": elapsed,
+            "pid": pid,
+            "log": _clone_log_rel(),
+        }
+
+    warm_error = str(health.get("error") or "").strip()
+    if warm_error:
+        _set_clone_state("failed", error=f"F5 预载失败：{warm_error}", pid=pid)
+        return {
+            "state": "failed",
+            "label": f"启动失败：F5 预载失败：{warm_error[:160]}",
+            "up": True,
+            "ready": False,
+            "url": url,
+            "voice": prof_name,
+            "error": f"F5 预载失败：{warm_error}",
+            "elapsed_s": elapsed,
+            "pid": pid,
+            "log": _clone_log_rel(),
+        }
+
+    host = _split_host_safe(url)
+    port_up = False
+    if host:
+        try:
+            _h, port = _split_tts_url(url)
+            port_up = _port_listening(_h, port)
+        except ValueError:
+            port_up = False
+    if proc_alive or port_up:
+        state = "starting"
+        error = str(snap.get("error") or "")
+        if snap.get("state") == "failed":
+            state = "failed"
+            error = str(snap.get("error") or health_err or "F5 服务启动失败")
+        return {
+            "state": state,
+            "label": (
+                (f"启动中…（{elapsed:.1f}s）" if elapsed is not None else "启动中…")
+                + (f"｜{error}" if state == "starting" and error else "")
+            ) if state == "starting" else f"启动失败：{error[:160]}",
+            "up": bool(port_up),
+            "ready": False,
+            "url": url,
+            "voice": prof_name,
+            "error": error,
+            "elapsed_s": elapsed,
+            "pid": pid,
+            "log": _clone_log_rel(),
+        }
+
+    error = str(snap.get("error") or "")
+    if not error and snap.get("state") == "starting":
+        error = "启动进程已退出"
+    if not error and not proc_alive and snap.get("state") != "off":
+        error = "启动进程已退出"
+    if error:
+        _set_clone_state("failed", error=error, pid=pid)
+        return {
+            "state": "failed",
+            "label": f"启动失败：{error[:160]}",
             "up": False,
             "ready": False,
             "url": url,
             "voice": prof_name,
+            "error": error,
+            "elapsed_s": elapsed,
+            "pid": pid,
+            "log": _clone_log_rel(),
         }
     return {
         "state": "off",
-        "label": f"{prof_name}原声短句包模式",
+        "label": "本地语音服务未启动",
         "up": False,
         "ready": False,
         "url": url,
         "voice": prof_name,
+        "error": "",
+        "elapsed_s": elapsed,
+        "pid": pid,
+        "log": _clone_log_rel(),
     }
+
+
+def _split_host_safe(url: str) -> str:
+    try:
+        host, _port = _split_tts_url(url)
+        return host
+    except ValueError:
+        return ""
+
+
+def _clone_watchdog(proc: subprocess.Popen | None, url: str) -> None:
+    """后台轮询 /health 直至真正就绪（最长 45 秒），绝不阻塞主窗口渲染。"""
+    deadline = time.monotonic() + _CLONE_START_TIMEOUT_S
+    while time.monotonic() < deadline:
+        with _CLONE_LOCK:
+            if proc is not None and _CLONE_SERVER_PROC is not proc:
+                return
+        if proc is not None and proc.poll() is not None:
+            tail = _clone_log_tail()
+            err = f"F5 进程退出（code={proc.returncode}）" + (f"：{tail}" if tail else "")
+            _set_clone_state("failed", error=err, pid=int(proc.pid))
+            return
+        ready, health, _err = _clone_health(url)
+        if ready:
+            with _CLONE_LOCK:
+                started = float(_CLONE_STATE.get("started_perf") or 0.0)
+                elapsed = round(time.monotonic() - started, 2) if started > 0 else None
+                _set_clone_state(
+                    "ready",
+                    ready_at=time.time(),
+                    elapsed_s=elapsed,
+                    health=health,
+                    error="",
+                )
+            log.info("本地 F5 语音服务已就绪（%.2fs）", elapsed or 0.0)
+            return
+        warm_error = str(health.get("error") or "").strip()
+        if warm_error:
+            _set_clone_state("failed", error=f"F5 预载失败：{warm_error}")
+            return
+        time.sleep(0.5)
+    with _CLONE_LOCK:
+        if _CLONE_STATE.get("state") == "ready":
+            return
+        tail = _clone_log_tail(6)
+    if proc is not None and proc.poll() is None:
+        # 仍在预载：45 秒健康等待已到，但不能误报失败；继续让设置页轮询直至就绪。
+        _set_clone_state(
+            "starting",
+            error="已超过 45 秒健康等待，F5 仍在加载（可点击一键重启）",
+        )
+        return
+    err = "45 秒内未完成预热" + (f"；日志尾部：{tail}" if tail else "；请查看 user_data/logs/f5_server.log")
+    _set_clone_state("failed", error=err)
+
+
+def _start_clone_watchdog(proc: subprocess.Popen | None, url: str) -> None:
+    global _CLONE_WATCHDOG
+    with _CLONE_LOCK:
+        if _CLONE_WATCHDOG is not None and _CLONE_WATCHDOG.is_alive():
+            return
+        _CLONE_WATCHDOG = threading.Thread(
+            target=_clone_watchdog,
+            args=(proc, url),
+            name="f5-health-watchdog",
+            daemon=True,
+        )
+        _CLONE_WATCHDOG.start()
 
 
 def clone_python() -> Path | None:
@@ -12265,28 +12788,61 @@ def clone_python() -> Path | None:
 
 
 def launch_clone_service(force: bool = False) -> bool:
-    """按需/开机自动拉起本机 F5-TTS 隐藏子进程（CREATE_NO_WINDOW，仅绑 127.0.0.1，加载外置 user_data/voices/）。"""
-    global _CLONE_SERVER_PROC
+    """后台拉起本机 F5-TTS 隐藏子进程（CREATE_NO_WINDOW，仅绑 127.0.0.1），stderr 写外置日志。"""
+    global _CLONE_SERVER_PROC, _CLONE_LOG_FH
+    if force:
+        stop_clone_service(timeout=1.5)
+    if not force and _CLONE_STOPPED.is_set():
+        # 桌宠已退出或服务已被显式停止：禁止待处理线程再次拉起，确保 0 残留。
+        return False
+    if force:
+        _CLONE_STOPPED.clear()
     url = (os.environ.get("VOICE_TTS_URL") or "").strip() or auto_configure_clone_tts()
     if not url:
+        _set_clone_state(
+            "failed",
+            error="缺少本地 F5 启动条件（voice-clone-env / f5_server.py / 外置 ref.wav）",
+        )
         return False
     try:
         host, port = _split_tts_url(url)
-    except ValueError:
+    except ValueError as exc:
+        _set_clone_state("failed", error=f"无效的 F5 地址：{exc}")
         return False
     if host not in ("127.0.0.1", "localhost"):
+        _set_clone_state("failed", error="F5 地址不是本机回环地址")
         return False
+
     if not force and _port_listening(host, port):
+        ready, health, _err = _clone_health(url)
+        if ready:
+            _set_clone_state("ready", ready_at=time.time(), health=health, error="")
+        else:
+            with _CLONE_LOCK:
+                started = float(_CLONE_STATE.get("started_perf") or 0.0)
+            if started <= 0:
+                _set_clone_state("starting", started_perf=time.monotonic())
+            _start_clone_watchdog(None, url)
         return True
     if not force and _CLONE_SERVER_PROC is not None and _CLONE_SERVER_PROC.poll() is None:
+        _start_clone_watchdog(_CLONE_SERVER_PROC, url)
         return True
 
     env_py = clone_python()
     server = tools_dir() / "f5_server.py"
     ref_wav = _active_ref_wav()
     if env_py is None or not server.is_file() or ref_wav is None:
-        log.info("F5 自动拉起条件未满足（py=%s, server=%s, ref=%s），保持真小狗原声短句包",
-                 bool(env_py), server.is_file(), bool(ref_wav))
+        reason = "本地 F5 启动条件未满足：" + "、".join(
+            name
+            for name, ok in (
+                (f"Python={env_py}", env_py is not None),
+                (f"f5_server.py={server}", server.is_file()),
+                (f"ref.wav={ref_wav}", ref_wav is not None),
+            )
+            if not ok
+        )
+        _set_clone_state("failed", error=reason)
+        log.warning(reason)
         return False
     try:
         flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -12295,7 +12851,8 @@ def launch_clone_service(force: bool = False) -> bool:
         child_env["PUPPY_VOICES_DIR"] = str(voices_dir())
         child_env.setdefault("F5_CACHE_DIR", str(voices_dir().parent / ".voice_cache"))
         child_env.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
-        child_env.setdefault("F5_NFE", "8")
+        child_env.setdefault("F5_NFE", "12")
+        child_env.setdefault("F5_SPEED", "1.15")
         # 若本机 HF 缓存中 F5TTS_v1_Base 与 vocos 均已齐全，优先离线直载（零联网延迟）
         try:
             hf_hub = Path.home() / ".cache" / "huggingface" / "hub"
@@ -12303,52 +12860,140 @@ def launch_clone_service(force: bool = False) -> bool:
             has_vocos = any((hf_hub / "models--charactr--vocos-mel-24khz" / "snapshots").rglob("pytorch_model.bin"))
             if has_f5 and has_vocos:
                 child_env.setdefault("HF_HUB_OFFLINE", "1")
+                child_env.setdefault("TRANSFORMERS_OFFLINE", "1")
+                child_env.setdefault("HF_DATASETS_OFFLINE", "1")
+                child_env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
         except OSError:
             pass
-        _CLONE_SERVER_PROC = subprocess.Popen(
-            [
-                str(env_py),
-                str(server),
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-                "--voices-dir",
-                str(voices_dir()),
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=child_env,
-            creationflags=flags,
+        log_path = _clone_log_path()
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(log_path, "ab", buffering=0)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        fh.write(
+            f"\n===== {stamp} launch f5_server.py port={port} voices={voices_dir()} =====\n".encode(
+                "utf-8", errors="replace"
+            )
         )
-        log.info("已后台静默拉起克隆 TTS 服务：%s (pid=%s, voices=%s)", url, _CLONE_SERVER_PROC.pid, voices_dir())
+        try:
+            proc = subprocess.Popen(
+                [
+                    str(env_py),
+                    str(server),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--voices-dir",
+                    str(voices_dir()),
+                ],
+                stdout=fh,
+                stderr=subprocess.STDOUT,
+                env=child_env,
+                creationflags=flags,
+            )
+        except Exception:
+            fh.close()
+            raise
+        _CLONE_SERVER_PROC = proc
+        _CLONE_LOG_FH = fh
+        _set_clone_state(
+            "starting",
+            started_perf=time.monotonic(),
+            started_at=time.time(),
+            elapsed_s=None,
+            error="",
+            pid=int(proc.pid),
+            log=_clone_log_rel(),
+        )
+        log.info(
+            "已后台静默拉起克隆 TTS 服务：%s (pid=%s, log=%s)",
+            url,
+            proc.pid,
+            _clone_log_path(),
+        )
+        _start_clone_watchdog(proc, url)
         return True
-    except Exception:
+    except Exception as exc:  # noqa: BLE001
+        _set_clone_state("failed", error=f"拉起 F5 失败：{exc}")
         log.warning("拉起克隆 TTS 服务失败（可手动启动 f5_server.py）", exc_info=True)
         return False
 
 
+def _kill_process_tree(pid: int) -> None:
+    """Windows 下按进程树强制回收，确保退出桌宠后 0 残留。"""
+    if pid <= 0:
+        return
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                timeout=8,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                check=False,
+            )
+        else:
+            os.kill(pid, 9)
+    except Exception:  # noqa: BLE001
+        log.debug("回收 F5 进程树异常", exc_info=True)
+
+
 def stop_clone_service(timeout: float = 2.0) -> bool:
-    """优雅回收由桌宠拉起的 F5-TTS 独立子进程，确保托盘退出 0 残留。"""
-    global _CLONE_SERVER_PROC
+    """优雅回收由桌宠拉起的 F5-TTS 子进程树，确保托盘退出 0 残留。"""
+    global _CLONE_SERVER_PROC, _CLONE_LOG_FH
+    _CLONE_STOPPED.set()
     proc = _CLONE_SERVER_PROC
     _CLONE_SERVER_PROC = None
-    if proc is None:
-        return True
-    try:
-        if proc.poll() is not None:
-            return True
-        proc.terminate()
+    if proc is not None:
         try:
-            proc.wait(timeout=max(0.2, float(timeout)))
-            return True
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=1.0)
-            return True
-    except Exception:
-        log.debug("回收 F5 子进程异常", exc_info=True)
-        return False
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=max(0.2, float(timeout)))
+                except subprocess.TimeoutExpired:
+                    _kill_process_tree(int(proc.pid))
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+        except Exception:  # noqa: BLE001
+            log.debug("回收 F5 子进程异常", exc_info=True)
+    fh = _CLONE_LOG_FH
+    _CLONE_LOG_FH = None
+    try:
+        if fh is not None:
+            fh.close()
+    except Exception:  # noqa: BLE001
+        pass
+    _set_clone_state("off", elapsed_s=None, error="", pid=0)
+    return True
+
+
+def restart_clone_service() -> dict[str, Any]:
+    """一键重启本地语音服务：先彻底回收旧进程树，再重新拉起并开始健康轮询。"""
+    env_url = auto_configure_clone_tts()
+    if not env_url:
+        return {
+            "ok": False,
+            "message": "缺少本地 F5 启动条件（voice-clone-env / f5_server.py / 外置 ref.wav）",
+            "status": clone_service_status(),
+        }
+    stop_clone_service(timeout=2.0)
+    try:
+        host, port = _split_tts_url(env_url)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and _port_listening(host, port):
+            time.sleep(0.2)
+    except ValueError:
+        pass
+    launched = launch_clone_service(force=True)
+    status = clone_service_status()
+    return {
+        "ok": bool(launched),
+        "message": "已重新拉起本地语音服务，正在等待就绪…" if launched else status.get("label"),
+        "status": status,
+    }
+
 
 
 def resolve_voice_file() -> Path | None:
@@ -12410,8 +13055,7 @@ class VoiceFile:
 
     def __init__(self) -> None:
         self.path = resolve_voice_file()
-        # 有文件音源就不再用系统嗓子；想留后路写 VOICE_ALLOW_SYSTEM=1
-        self.allow_system = env_flag("VOICE_ALLOW_SYSTEM", not self.path)
+        # 兼容旧变量；Windows 系统语音已永久禁用，不再作为任何后路。
         # 这个音源文件录的是哪句话：只有要念的正好是它，才允许出声。
         # 以前 VOICE_FILE_FALLBACK=1 表示"任意句子都用它顶"，结果每条回复都播
         # 同一段跟内容无关的声音（重复朗读 + 播放不属于当前回复的音频）。
@@ -12527,6 +13171,7 @@ class CloneTTS:
     """
 
     CACHE_MAX_ENTRIES = 600
+    CACHE_MAX_BYTES = 200 * 1024 * 1024
     PRODUCER_AHEAD_MAX = 2
 
     def __init__(self) -> None:
@@ -12567,6 +13212,14 @@ class CloneTTS:
             self._bank_dir = Path(tempfile.gettempdir()) / "polite_puppy_tts_bank"
             self._cache_dir.mkdir(parents=True, exist_ok=True)
             self._bank_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.nfe_step = max(4, min(32, int(os.environ.get("F5_NFE") or "12")))
+        except ValueError:
+            self.nfe_step = 12
+        try:
+            self.speed = max(0.6, min(2.0, float(os.environ.get("F5_SPEED") or "1.15")))
+        except ValueError:
+            self.speed = 1.15
         try:
             self._speak_chars = int(os.environ.get("VOICE_CLONE_SPEAK_CHARS", "110") or "110")
         except ValueError:
@@ -12783,6 +13436,8 @@ class CloneTTS:
             "input": text,
             "voice": voice,
             "response_format": "wav",
+            "nfe_step": int(getattr(self, "nfe_step", 12)),
+            "speed": float(getattr(self, "speed", 1.15)),
         }
 
     def _play_file(self, path: Path, sync: bool = False) -> None:
@@ -12791,17 +13446,25 @@ class CloneTTS:
         flags = winsound.SND_FILENAME | winsound.SND_NODEFAULT
         if not sync:
             flags |= winsound.SND_ASYNC
-        winsound.PlaySound(str(path), flags)
+        try:
+            winsound.PlaySound(str(path), flags)
+        except Exception as exc:  # noqa: BLE001 - 音频设备异常不应拖死播报线程
+            log.warning("克隆音频播放失败：%s", type(exc).__name__)
 
     def _save_cache(self, data: bytes, hit: Path) -> None:
-        """落盘普通缓存，最多留 600 条（按修改时间 LRU 淘汰）；绝不淘汰 tts_bank/。"""
+        """落盘普通缓存（条目数 + 200 MB 双上限 LRU 淘汰）；绝不淘汰 tts_bank/。"""
         try:
             self._cache_dir.mkdir(parents=True, exist_ok=True)
             hit.write_bytes(data)
             olds = sorted(self._cache_dir.glob("*.wav"), key=lambda p: p.stat().st_mtime)
-            if len(olds) > self.CACHE_MAX_ENTRIES:
-                for old in olds[:-self.CACHE_MAX_ENTRIES]:
-                    old.unlink(missing_ok=True)
+            total = sum(p.stat().st_size for p in olds)
+            while olds and (len(olds) > self.CACHE_MAX_ENTRIES or total > self.CACHE_MAX_BYTES):
+                stale = olds.pop(0)
+                try:
+                    total -= stale.stat().st_size
+                except OSError:
+                    pass
+                stale.unlink(missing_ok=True)
         except OSError as exc:
             log.debug("写语音缓存失败：%s", exc)
 
@@ -12885,6 +13548,8 @@ class CloneTTS:
         data, synth_s = self._synth_bytes(chunk)
         hit = self._cache_path(chunk)
         self._save_cache(data, hit)
+        if not hit.is_file():
+            raise RuntimeError("克隆缓存写入失败（可能是 200 MB 上限淘汰）")
         dur = wav_seconds(hit)
         if dur > 0:
             self.last_rtf = round(synth_s / dur, 4)
@@ -12985,7 +13650,7 @@ class CloneTTS:
 
         threading.Thread(target=run, name="clone-tts", daemon=True).start()
         return {"ok": True, "duration": estimate_speech_seconds(text),
-                "voice": "clone", "async": True}
+                "voice": "clone", "engine": "f5_tts", "async": True}
 
     def maybe_auto_fill_bank(self, lines_file: Path | None = None, sleep_s: float = 0.5) -> bool:
         """可选后台低优先级补台词库（VOICE_BANK_AUTO 默认 0 关闭）。
@@ -13033,27 +13698,20 @@ class CloneTTS:
         return True
 
 class SpeechEngine:
-    """0ms 快取 → F5-TTS 自由文本 → Windows System.Speech 精确保底。
+    """本地优先发声链：0ms 短句/LRU → 本地 RTX 5060 F5-TTS → 云端备用（默认关闭）→ 明确诊断。
 
-    单独开一条线程：SAPI 的 COM 对象对线程敏感，创建和使用必须在同一条线程里。
-    WebView2 里的 speechSynthesis 不保证有声音，所以默认走这边。
+    硬红线：任何情况下都不播放 Windows 系统语音；F5 未就绪/报错时只返回诊断。
     """
 
     def __init__(self) -> None:
         # 配置时机兜底：不管本引擎在什么时刻被构造，都先确保 .env 已读进来。
-        # 以前若 .env 晚于这里加载，VOICE_TTS_URL 为空 → 克隆永远不可用 →
-        # 于是静默落到系统嗓子（这就是"声音变成系统合成音"的根源之一）。
         try:
-            load_dotenv(exe_dir() / ".env")
+            load_external_dotenvs(DATA_DIR)
         except Exception:
             pass
-        self._queue: queue.Queue[Any] = queue.Queue()
-        self._ready = threading.Event()
         self._voice = ""
         self._zh_voice = False
         self._error = ""
-        self._thread: threading.Thread | None = None
-        self._start_lock = threading.Lock()
         self._last_text = ""
         self._last_at = 0.0
         # 朗读策略：read=读原文（默认，内容对得上）/ clone=优先克隆录音 /
@@ -13061,24 +13719,28 @@ class SpeechEngine:
         self.read_mode = (os.environ.get("VOICE_READ_MODE") or "read").strip().lower()
         if self.read_mode not in ("read", "clone", "intent"):
             self.read_mode = "read"
-        # 自由文本必须有可听见的保底。System.Speech 只负责在 F5 未启动、
-        # 繁忙或首音超时时朗读当前原句，不再用固定音效冒充任意回复。
-        self.allow_sapi_fallback = True
-        self.sapi_enabled = True
-        self.sapi_timeout_s = max(1.0, float(os.environ.get("VOICE_FALLBACK_TIMEOUT_S") or "2.4"))
+        # 硬禁用 Windows 系统语音兜底：保留属性只为兼容旧接口读取。
+        self.allow_sapi_fallback = False
+        self.sapi_enabled = False
+        self.sapi_timeout_s = 0.0
         self._sapi_ok = 0
-        # 系统嗓子的音色贴近：Huihui 基频约 190Hz，参考录音约 242Hz，
-        # 用 SSML 的 prosody 抬一点音高、稍快一点，听起来更像克隆音色。
-        self._pitch = os.environ.get("VOICE_SAPI_PITCH", "+16")
-        self._rate = os.environ.get("VOICE_SAPI_RATE", "+4")
-        self._ssml_failed = False
         self.pack = VoicePack()
         self.pack.auto_pick()
         self.file = VoiceFile()
         self.clone = CloneTTS()
+        # 可选云端备用音色（默认关闭；看不到凭据，也不会主动联网）
+        try:
+            from app.core.cloud_clone_tts import CloudCloneTTS
+
+            self.cloud = CloudCloneTTS(
+                settings_provider=_v2_cfg_load,
+                cache_dir=voices_dir().parent / ".voice_cache" / "cloud_tts",
+                logger=log,
+            )
+        except Exception:  # noqa: BLE001 - 云端模块不可用不影响本地链路
+            self.cloud = None
         # 克隆合成策略：
-        #   VOICE_CLONE_ALWAYS=1 → 所有自由文本都交给克隆（GPU 上 1 秒内，用户要求全程克隆音色）
-        #   若已自动/手动配置本地克隆接口，默认开启 clone_always。
+        #   VOICE_CLONE_ALWAYS=1 → 所有自由文本都交给克隆（默认本地优先）
         self.clone_always = env_flag("VOICE_CLONE_ALWAYS", self.clone.ready())
         try:
             self.clone_max = int(os.environ.get("VOICE_CLONE_MAX_CHARS", "0") or "0")
@@ -13092,6 +13754,11 @@ class SpeechEngine:
         self.strict_clone = env_flag("VOICE_STRICT_CLONE", False)
         self.clone_error = ""
         self.clone_info: dict[str, Any] = {}
+        # 诊断指标（不含原文与凭据）
+        self.last_unavailable_reason = ""
+        self.last_cloud_audio = ""
+        self.f5_plays = 0
+        self.cloud_plays = 0
 
     def _verify_clone(self) -> dict[str, Any]:
         """初始化阶段校验克隆音色是否真的可用：地址 → 服务健康 → 音色身份证。
@@ -13100,7 +13767,7 @@ class SpeechEngine:
         严格模式下这些原因会直接导致"不出声"，而不是悄悄换成系统嗓子。
         """
         info: dict[str, Any] = {
-            "ok": False, "engine": "clone",
+            "ok": False, "engine": "f5_tts",
             "voice": self.clone.voice, "model": self.clone.model,
             "url": self.clone.url, "reason": "",
         }
@@ -13140,8 +13807,8 @@ class SpeechEngine:
                 # 服务挂掉不算缺档案——那是临时故障，保持严格不回落。
                 if voice_identity.id_file_missing():
                     self.strict_clone = False
-                    info["fallback"] = "system"
-                    log.info("没有音色档案：克隆音色关闭，回落系统语音（N-26）")
+                    info["fallback"] = "local_diagnostic"
+                    log.info("没有音色档案：克隆音色关闭（不会回退 Windows 系统语音，仅返回诊断）")
                 else:
                     log.error("克隆音色不可用：%s", info["reason"])
                 self.clone_info = info
@@ -13161,138 +13828,40 @@ class SpeechEngine:
         return info
 
     def clone_allows(self, text: str) -> bool:
-        """这句要不要交给克隆接口。"""
+        """这句要不要交给本地 F5 克隆接口。"""
         n = len(text)
         if n <= 0:
             return False
         # N-26：克隆音色需要用户确认"仅限本人或已获授权的声音"。
-        # 个人版（edition != release）视为已确认（行为不变）；外发版必须
-        # 显式同意（前端首次弹窗 → POST /api/voice/consent 存入 settings）。
         if _voice_consent_required():
             return False
-        # 本机 F5 已配置时必须优先尝试动态合成当前原句；是否保留克隆音色
-        # 与是否能发声是两个问题，后者由 Windows 原生语音兜底。
+        # 本机 F5 已配置时必须优先尝试动态合成当前原句。
         if self.clone.ready():
             return n <= 120
         if self.clone_always:
-            return n <= 120          # 单次播报已经收口到 ≤30 字，这里只防异常长文本
+            return n <= 120
         return self.clone_max > 0 and n <= self.clone_max
 
-    def _ensure_thread(self) -> None:
-        if self._thread is not None:
-            return
-        with self._start_lock:
-            if self._thread is None:
-                self._thread = threading.Thread(target=self._loop, name="speech", daemon=True)
-                self._thread.start()
-
     def warm_up(self) -> None:
-        """提前初始化合成器：日志里能立刻看到用的是哪个嗓子，或者为什么用不了。"""
-        self._ensure_thread()
-        self._ready.wait(4.0)
-        # 校验克隆音色是否真的可用（地址 / 服务 / 音色身份证），结果写进日志
+        """启动时校验本地语音链；失败只记诊断，绝不初始化系统语音。"""
         info = self._verify_clone()
         if not info.get("ok"):
-            log.info("启动校验：F5 暂不可用 → %s（自由句将使用 Windows 中文语音保底）",
-                     info.get("reason"))
-        if self._error:
-            log.warning("语音合成不可用：%s", self._error)
-        else:
-            log.info("语音合成已就绪：%s（read_mode=%s，系统语音=%s，严格克隆=%s）",
-                     self._voice or "默认嗓子", self.read_mode, self.sapi_enabled,
-                     self.strict_clone)
-
-    def _build(self) -> Any:
-        if not load_system_speech():
-            raise RuntimeError("系统里没装语音合成组件（System.Speech）")
-        from System.Speech.Synthesis import SpeechSynthesizer  # type: ignore
-
-        synth = SpeechSynthesizer()
-        try:
-            synth.SetOutputToDefaultAudioDevice()
-        except Exception:
-            log.debug("设置默认音频输出失败", exc_info=True)
-
-        for item in synth.GetInstalledVoices():
-            try:
-                info = item.VoiceInfo
-                culture = str(info.Culture).lower()
-                name = str(info.Name)
-                if item.Enabled and ("zh" in culture or "chinese" in name.lower()):
-                    synth.SelectVoice(name)
-                    self._voice = name
-                    self._zh_voice = True
-                    break
-            except Exception:
-                continue
-
-        if not self._zh_voice:
-            log.warning("系统里没有中文语音包，读原文会不可用（去 设置-时间和语言-语音 装一个）")
-        try:
-            synth.Rate = 1
-            synth.Volume = int(os.environ.get("POLITE_PUPPY_TTS_VOLUME", "85"))
-        except Exception:
-            pass
-        log.info("语音合成就绪：%s", self._voice or "系统默认嗓子")
-        return synth
-
-    def _loop(self) -> None:
-        try:
-            synth = self._build()
-        except Exception as exc:
-            self._error = str(exc)
-            self._ready.set()
-            log.warning("语音合成不可用：%s", exc)
+            log.info("启动校验：本地 F5 暂不可用 → %s（不会回退系统语音）", info.get("reason"))
             return
-
-        self._ready.set()
-        while True:
-            task = self._queue.get()
-            if task is None:
-                break
-            kind, text = task
-            try:
-                if kind == "speak":
-                    synth.SpeakAsyncCancelAll()
-                    if not self._ssml_failed and self._speak_ssml(synth, text):
-                        continue
-                    synth.SpeakAsync(text)
-                elif kind == "stop":
-                    synth.SpeakAsyncCancelAll()
-            except Exception as exc:
-                self._error = str(exc)
-                log.warning("语音合成失败：%s", exc)
-
-    @staticmethod
-    def _rel(raw: str, default: str) -> str:
-        """把 16 / +16 / 16% 统一成 SSML 要求的相对值 +16%。"""
-        val = (raw or default).strip()
-        if re.match(r"^[+-]?\d+(\.\d+)?%?$", val):
-            if not val.startswith(("+", "-")):
-                val = "+" + val
-            if not val.endswith("%"):
-                val += "%"
-        return val
-
-    def _speak_ssml(self, synth: Any, text: str) -> bool:
-        """用 SSML 抬音高/调语速念一句；引擎不支持时返回 False 让它退回纯文本。"""
-        try:
-            from xml.sax.saxutils import escape  # type: ignore
-
-            ssml = (
-                '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
-                'xml:lang="zh-CN"><prosody pitch="%s" rate="%s">%s</prosody></speak>'
-                % (self._rel(self._pitch, "+16"), self._rel(self._rate, "+4"), escape(text))
-            )
-            synth.SpeakSsmlAsync(ssml)
-            return True
-        except Exception:
-            self._ssml_failed = True
-            log.debug("这个中文语音包不吃 SSML，退回纯文本朗读", exc_info=True)
-            return False
+        log.info(
+            "本地语音已就绪：model=%s voice=%s read_mode=%s strict_clone=%s",
+            self.clone.model,
+            self.clone.voice,
+            self.read_mode,
+            self.strict_clone,
+        )
 
     def available(self) -> dict[str, Any]:
-        info: dict[str, Any] = {}
+        info: dict[str, Any] = {
+            "engine": "f5_tts" if self.clone.ready() else "unavailable",
+            "sapi": False,
+            "native_tts": False,
+        }
         if self.pack.name:
             info["pack"] = self.pack.name
             info["intents"] = self.pack.intents()
@@ -13301,17 +13870,13 @@ class SpeechEngine:
         if self.file.ready():
             info["file"] = self.file.path.name
             info["voiceUrl"] = self.file.url()
-        if info:
-            info.setdefault("ok", True)
-            info.setdefault(
-                "voice", self.pack.name or ("file" if self.file.ready() else "clone")
-            )
-            return info
-        self._ensure_thread()
-        self._ready.wait(4.0)
-        if self._error:
-            return {"ok": False, "message": self._error}
-        return {"ok": True, "voice": self._voice}
+        if self.cloud is not None:
+            info["cloud"] = self.cloud.status()
+        info["ok"] = bool(self.clone.ready() or self.pack.name or self.file.ready())
+        info["voice"] = self.pack.name or ("file" if self.file.ready() else self.clone.voice)
+        if not info["ok"]:
+            info["message"] = LOCAL_VOICE_UNAVAILABLE_MESSAGE
+        return info
 
     def _pick_smart_pack_clip(self, clean: str) -> Path | None:
         """未启动克隆服务时，从当前小狗语音包中按语义挑选一条贴合短句（防连续重复）。"""
@@ -13374,13 +13939,12 @@ class SpeechEngine:
             self.pack.stop()
             self.file.stop()
             self.clone.invalidate()          # 旧句合成完也不许再播
-            try:                              # 连"已经在播的克隆音"也掐掉（stop() 只管自己那路）
+            try:                              # 连"已经在播的克隆音"也掐掉
                 import winsound
 
                 winsound.PlaySound(None, winsound.SND_PURGE)
             except Exception:
                 pass
-            self._queue.put(("stop", ""))
         elif clean and clean == self._last_text and (now - self._last_at) < 12.0:
             return {"ok": True, "skipped": True, "reason": "duplicate",
                     "duration": 0.0, "voice": "dedupe"}
@@ -13440,116 +14004,83 @@ class SpeechEngine:
                     "engine": "pack-intent",
                 }
 
-        # 4) 第 2 层：F5-TTS 动态合成当前原句。
+        # 4) 第 2 层：本地 RTX 5060 F5-TTS 动态合成当前原句（分句流水线）。
         if clone_text and self.clone.ready() and self.clone_allows(clone_text):
             if self.clone.is_server_ready():
                 self.clone.last_first_audio_ms = 0.0
                 got = self.clone.speak(clone_text)
                 if got.get("ok"):
-                    log.info("播报引擎=clone model=%s voice=%s chars=%d",
+                    log.info("播报引擎=f5_tts model=%s voice=%s chars=%d",
                              self.clone.model, self.clone.voice, len(clone_text))
-                    expected_text = clean
-
-                    def _sapi_watchdog() -> None:
-                        deadline = time.monotonic() + self.sapi_timeout_s
-                        while time.monotonic() < deadline:
-                            if self.clone.last_first_audio_ms > 0:
-                                return
-                            if self._last_text != expected_text:
-                                return
-                            time.sleep(0.08)
-                        if self._last_text != expected_text or self.clone.last_first_audio_ms > 0:
-                            return
-                        # 首音逾时：取消这轮 F5 播放，立即朗读同一句原文。
-                        self.clone.invalidate()
-                        if self._sapi_speak(expected_text):
-                            log.info("F5 首音逾时，已无缝切换 Windows 原生中文语音")
-
-                    threading.Thread(
-                        target=_sapi_watchdog,
-                        name="sapi-fallback-watchdog",
-                        daemon=True,
-                    ).start()
+                    self.f5_plays += 1
                     out = dict(got)
-                    out["fallback"] = "system_speech_on_timeout"
-                    out["fallback_timeout_s"] = self.sapi_timeout_s
+                    out["engine"] = "f5_tts"
+                    out["voice"] = self.clone.voice or "小狗"
+                    out["fallback"] = "none"
                     return out
-                log.warning("克隆合成提交失败，改用 Windows 原生语音：%s", got.get("message"))
+                log.warning("本地 F5 合成提交失败（不会回退系统语音）：%s", got.get("message"))
             else:
-                # 后台继续预热 F5；当前句必须由系统语音精确读出，不能播固定包。
+                # 后台继续拉起/预热 F5；当前句只返回诊断，绝不朗读系统语音。
                 threading.Thread(target=launch_clone_service, name="f5-lazy-launch", daemon=True).start()
-                log.info("F5 正在预热；当前原句改由 Windows 原生中文语音朗读")
+                log.info("本地 F5 尚未就绪；本轮只返回诊断，不播放 Windows 系统语音")
 
-        # 5) 第 3 层：Windows System.Speech / SAPI 中文语音精确朗读同一句。
-        if self._sapi_speak(clean):
-            return {
-                "ok": True,
-                "duration": estimate_speech_seconds(clean),
-                "voice": self._voice or "Windows 中文语音",
-                "engine": "sapi-fallback",
-                "async": True,
-            }
+        # 5) 可选云端备用音色（默认关闭；未手动开启时这里直接跳过，零外网请求）。
+        consent_required = _voice_consent_required()
+        if self.cloud is not None and not consent_required:
+            try:
+                cloud_cfg = self.cloud.config()
+                if cloud_cfg.enabled and cloud_cfg.configured:
+                    accepted = self.cloud.speak_async(clean, self._play_cloud_wav)
+                    if accepted:
+                        self.cloud_plays += 1
+                        log.info("播报引擎=cloud_clone provider=%s chars=%d", cloud_cfg.provider, len(clean))
+                        return {
+                            "ok": True,
+                            "duration": estimate_speech_seconds(clean),
+                            "voice": f"cloud:{cloud_cfg.provider}",
+                            "engine": "cloud_clone",
+                            "async": True,
+                            "fallback": "cloud_backup",
+                        }
+            except Exception as exc:  # noqa: BLE001 - 云端故障不影响诊断返回
+                log.warning("云端备用音色调用失败：%s", type(exc).__name__)
 
-        # 6) 系统语音也不可用时返回可诊断错误，不再播放与回复无关的固定音效。
-        log.warning("动态语音与 Windows 原生语音都不可用（%d 字）", len(clean))
+        # 6) 所有本地/云端引擎都不可用：只返回明确诊断，绝不播放系统语音或固定音效。
+        reason = LOCAL_VOICE_UNAVAILABLE_MESSAGE
+        if consent_required:
+            reason = "尚未确认声音克隆授权，请在聊天页首次弹窗点击同意；" + reason
+        if not self.clone.ready():
+            reason = "本地小狗语音服务未配置（缺少 voice-clone-env / ref.wav / f5_server.py）；" + reason
+        self.last_unavailable_reason = reason
+        log.warning("语音不可用（%d 字）：%s", len(clean), reason)
         return {
             "ok": False,
             "silent": True,
             "duration": 0.0,
             "voice": "silent",
             "engine": "unavailable",
-            "message": "动态合成与 Windows 中文语音均不可用，请检查 F5 或系统语音包",
+            "message": reason,
+            "diagnostic": {
+                "clone_ready": bool(self.clone.ready()),
+                "service": clone_service_status(),
+                "cloud": self.cloud.status() if self.cloud is not None else {"enabled": False},
+                "log": "user_data/logs/f5_server.log",
+            },
         }
 
-    def _sapi_speak(self, clean: str) -> bool:
-        """把当前原句交给 Windows System.Speech 精确朗读。"""
-        text = str(clean or "").replace("\x00", "").strip()
-        if not text or not self.sapi_enabled or not self.allow_sapi_fallback:
-            return False
-        self._ensure_thread()
-        if not self._ready.wait(4.0):
-            return self._sapi_speak_powershell(text)
-        if self._error:
-            return self._sapi_speak_powershell(text)
-        self._queue.put(("speak", text[:1200]))
-        self._sapi_ok += 1
-        return True
-
-    @staticmethod
-    def _sapi_speak_powershell(clean: str) -> bool:
-        """pythonnet 不可用时，用固定 PowerShell 脚本朗读环境变量中的原句。"""
-        if sys.platform != "win32":
-            return False
-        text = str(clean or "").replace("\x00", "").strip()
-        if not text:
-            return False
-        script = (
-            "$ErrorActionPreference='Stop';"
-            "Add-Type -AssemblyName System.Speech;"
-            "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
-            "try{"
-            "$v=$s.GetInstalledVoices()|Where-Object{"
-            "$_.VoiceInfo.Culture.Name -like 'zh-*' -or "
-            "$_.VoiceInfo.Name -match 'Chinese|Huihui|Yaoyao|Kangkang'"
-            "}|Select-Object -First 1;"
-            "if($v){$s.SelectVoice($v.VoiceInfo.Name)};"
-            "$s.Rate=1;$s.Volume=85;$s.Speak($env:POLITE_PUPPY_SPEAK_TEXT)"
-            "}finally{$s.Dispose()}"
-        )
-        env = os.environ.copy()
-        env["POLITE_PUPPY_SPEAK_TEXT"] = text[:1200]
+    def _play_cloud_wav(self, path: Path) -> None:
+        """播放云端备用通道合成好的 wav（仅手动开启后才可能走到这里）。"""
         try:
-            proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
-                env=env,
-                capture_output=True,
-                timeout=22,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                check=False,
+            import winsound
+
+            winsound.PlaySound(
+                str(path),
+                winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
             )
-            return proc.returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            return False
+            self.last_cloud_audio = str(path.name)
+            log.info("云端备用音色已播放 file=%s", path.name)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("云端备用音色播放失败：%s", type(exc).__name__)
 
     def stop(self) -> dict[str, Any]:
         self.pack.stop()
@@ -13561,25 +14092,16 @@ class SpeechEngine:
             winsound.PlaySound(None, winsound.SND_PURGE)
         except Exception:
             pass
-        self._queue.put(("stop", ""))
         return {"ok": True}
 
     def shutdown(self, timeout: float = 1.0) -> None:
-        """退出时停止播报、回收 F5 子进程并让语音线程收尾，不留僵尸进程。"""
+        """退出时停止播报、回收 F5 子进程树，确保 0 残留。"""
         try:
             self.stop()
         except Exception:
             pass
         try:
             stop_clone_service(timeout=max(0.5, float(timeout)))
-        except Exception:
-            pass
-        thread = self._thread
-        if thread is None:
-            return
-        try:
-            self._queue.put(None)
-            thread.join(timeout)
         except Exception:
             pass
 
@@ -13635,8 +14157,9 @@ class _PetApi:
     def get_read_mode(self) -> dict[str, Any]:
         return {"ok": True, "mode": self._app.speech.read_mode,
                 "modes": ["read", "clone", "intent"],
-                "sapi": bool(self._app.speech._zh_voice) and self._app.speech.sapi_enabled,
-                "voice": self._app.speech._voice}
+                "sapi": False,
+                "engine": "f5_tts",
+                "voice": self._app.speech.pack.name or self._app.speech.clone.voice}
 
     def set_read_mode(self, mode: str = "") -> dict[str, Any]:
         return self._app.set_read_mode(mode)
@@ -13769,8 +14292,9 @@ class _ChatApi:
     def get_read_mode(self) -> dict[str, Any]:
         return {"ok": True, "mode": self._app.speech.read_mode,
                 "modes": ["read", "clone", "intent"],
-                "sapi": bool(self._app.speech._zh_voice) and self._app.speech.sapi_enabled,
-                "voice": self._app.speech._voice}
+                "sapi": False,
+                "engine": "f5_tts",
+                "voice": self._app.speech.pack.name or self._app.speech.clone.voice}
 
     def set_read_mode(self, mode: str = "") -> dict[str, Any]:
         return self._app.set_read_mode(mode)
@@ -15051,7 +15575,7 @@ class PetApp:
         不打进桌宠 exe），桌宠只负责在启动时用 subprocess 拉起它、退出时带它一起走。
         服务已经在跑（端口占着）就跳过，不重复启动。
         """
-        url = (os.environ.get("VOICE_TTS_URL") or "").strip()
+        url = (os.environ.get("VOICE_TTS_URL") or "").strip() or auto_configure_clone_tts()
         if not url:
             return
         try:
@@ -15448,7 +15972,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     setup_logging(args.debug)
-    load_dotenv(exe_dir() / ".env")
+    load_external_dotenvs(DATA_DIR)
     # 本机服务（Ollama / 克隆 TTS / 自己的 HTTP 端口）一律不走系统代理
     bypass_proxy_for_loopback()
 

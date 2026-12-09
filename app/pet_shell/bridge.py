@@ -97,6 +97,7 @@ class PetBridge:
         on_skin_changed: Callable[[dict[str, Any]], None] | None = None,
         on_pick_zip: Callable[[], str | None] | None = None,
         on_pet_resize: Callable[[int], None] | None = None,
+        on_pet_on_top: Callable[[bool], None] | None = None,
         on_pet_bubble: Callable[[str], None] | None = None,
         on_open_url: Callable[[str], bool] | None = None,
         on_pet_ui_state: Callable[[bool | None, bool | None, bool | None], dict[str, Any]] | None = None,
@@ -138,6 +139,9 @@ class PetBridge:
                 gui=GuiProbe(webview=False, tray=False),
                 bundled_skins_root=resources.bundled_skins_dir(),
             )
+        saved_form = str(skin_cfg.get("active_form") or "").strip()
+        if saved_form:
+            self.shell.skin.set_form(saved_form)
 
         self.activity: str = "idle"
         self._on_open_panel = on_open_panel
@@ -148,6 +152,7 @@ class PetBridge:
         self._on_skin_changed = on_skin_changed
         self._on_pick_zip = on_pick_zip
         self._on_pet_resize = on_pet_resize
+        self._on_pet_on_top = on_pet_on_top
         self._on_pet_bubble = on_pet_bubble
         self._on_open_url = on_open_url
         self._on_pet_ui_state = on_pet_ui_state
@@ -157,8 +162,16 @@ class PetBridge:
         conn.close()
 
         self.chat = chat_engine or ChatEngine(self.data_dir)
-        voice_muted = bool(self.cfg.get("voice", {}).get("muted", False))
-        self.voice = voice_player or VoicePlayer(self.data_dir, muted=voice_muted)
+        voice_cfg = self.cfg.get("voice", {}) if isinstance(self.cfg.get("voice"), dict) else {}
+        voice_muted = bool(voice_cfg.get("muted", False))
+        voice_nfe = int(voice_cfg.get("nfe_step", 12) or 12)
+        voice_speed = float(voice_cfg.get("speed", 1.15) or 1.15)
+        self.voice = voice_player or VoicePlayer(
+            self.data_dir,
+            muted=voice_muted,
+            nfe_step=voice_nfe,
+            speed=voice_speed,
+        )
         self.audio = audio_player or MciSongPlayer(self.data_dir)
         # AG-4a：promise.enabled 默认 False，构造时不启线程不发网络请求
         self._promise_poller: PromisePoller | None = promise_poller
@@ -276,6 +289,7 @@ class PetBridge:
             "pet_size_preset": preset,
             "pet_size_px": PET_SIZE_PRESETS[preset],
             "pet_size_presets": dict(PET_SIZE_PRESETS),
+            "pet_on_top": bool(self.cfg.get("pet_window", {}).get("on_top", True)),
             "voice": self.voice.info(),
             "role_name": self.chat.role_profile(form).get("name", form),
             "warnings": list(self.shell.skin.warnings[-5:]),
@@ -371,6 +385,9 @@ class PetBridge:
     def set_form(self, form: str) -> dict[str, Any]:
         ok = self.shell.skin.set_form(str(form))
         if ok:
+            self.cfg = self._load_cfg()
+            self.cfg.setdefault("skin", {})["active_form"] = str(self.shell.skin.active_form or form)
+            config.save_config(self.cfg_path, self.cfg)
             self._notify_skin_changed()
         return {"ok": ok, "state": self.get_state()}
 
@@ -666,6 +683,19 @@ class PetBridge:
         self._notify_skin_changed()
         return {"ok": True, "preset": key, "size_px": size_px, "state": self.get_state()}
 
+    def set_pet_on_top(self, on_top: bool) -> dict[str, Any]:
+        """切换窗口 A 置顶状态并原子持久化到外置 user_data/config.json。"""
+        flag = bool(on_top)
+        self.cfg = self._load_cfg()
+        self.cfg.setdefault("pet_window", {})["on_top"] = flag
+        config.save_config(self.cfg_path, self.cfg)
+        if self._on_pet_on_top:
+            try:
+                self._on_pet_on_top(flag)
+            except Exception:  # noqa: BLE001
+                pass
+        return {"ok": True, "on_top": flag, "state": self.get_state()}
+
     def set_voice_muted(self, muted: bool) -> dict[str, Any]:
         flag = bool(muted)
         self.voice.set_muted(flag)
@@ -673,6 +703,18 @@ class PetBridge:
         self.cfg.setdefault("voice", {})["muted"] = flag
         config.save_config(self.cfg_path, self.cfg)
         return {"ok": True, "muted": flag, "voice": self.voice.info()}
+
+    def set_voice_nfe_step(self, nfe_step: int) -> dict[str, Any]:
+        """设置本地 F5 推理步数档位（极速 12 / 标准 16），即时生效并持久化至 config.json。"""
+        val = self.voice.set_nfe_step(int(nfe_step))
+        self.cfg = self._load_cfg()
+        self.cfg.setdefault("voice", {})["nfe_step"] = val
+        config.save_config(self.cfg_path, self.cfg)
+        return {"ok": True, "nfe_step": val, "voice": self.voice.info()}
+
+    def stop_voice(self) -> dict[str, Any]:
+        """即时打断当前小狗语音播报并清空待合成/待播放队列（Barge-in）。"""
+        return self.voice.stop_speaking()
 
     def pet_bark(self, bucket: str = "click") -> dict[str, Any]:
         """0ms 播放外置 user_data/voices/profiles/小狗/ 的真小狗原声短句（遵循静音开关）。"""
@@ -1175,8 +1217,28 @@ class PetBridge:
                     "badge": "本地指令", "route": "local", "tier": "T0", "voice_played": played,
                     "state": self.get_state()}
 
-        res = self.chat.send(raw, form=form, session_id=session_id)
+        # 即时打断（Barge-in）：新对话到达立刻停掉上一轮旧语音并清空队列
+        self.voice.interrupt()
+
+        stream_sess = None
+        if not self.voice.muted and self.voice.can_stream_synthesize():
+            stream_sess = self.voice.start_stream_session()
+
+        try:
+            res = self.chat.send(
+                raw,
+                form=form,
+                session_id=session_id,
+                on_delta=(stream_sess.push_text_delta if stream_sess is not None else None),
+            )
+        finally:
+            if stream_sess is not None:
+                stream_sess.finish()
+
         if res.get("ok"):
-            res["voice_played"] = self.voice.play_for_reply(res.get("bubbles", []))
+            if stream_sess is not None and stream_sess.enqueued_count > 0:
+                res["voice_played"] = "stream_pipeline"
+            else:
+                res["voice_played"] = self.voice.play_for_reply(res.get("bubbles", []))
             res["sessions"] = self.chat.list_sessions(limit=30)
         return res
