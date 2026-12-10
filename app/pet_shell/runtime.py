@@ -117,6 +117,13 @@ ALLOWED_BRIDGE_METHODS: frozenset[str] = frozenset({
     "hub_refresh",
     "hub_set_status_api_enabled",
     "hub_open_link",
+    # P4-B：Treppenwitz 外挂（只走 tw CLI 子进程，绝不直写 tw.db）
+    "tw_status",
+    "tw_log",
+    "tw_spark",
+    "tw_approve_list",
+    "tw_approve_action",
+    "tw_undo",
     "get_diagnostics",
     "report_pet_diagnostic",
     "pet_ui_state",

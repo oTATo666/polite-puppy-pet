@@ -185,6 +185,8 @@ class PetBridge:
         # AG-5：platform_hub.expose_status_api 默认 False，构造时不绑端口不启线程
         self._status_server: PuppyStatusServer | None = None
         self._last_hub_probe: dict[str, Any] | None = None
+        # P4-B：上次已用气泡提示过的「可批准 shadow 规则数」，只在数量增加时提示一次，不刷屏
+        self._tw_last_ready_notified: int | None = None
         self._diag_init_ms: int = (
             int(init_elapsed_ms)
             if init_elapsed_ms > 0
@@ -1149,6 +1151,74 @@ class PetBridge:
         opener = self._on_open_url or webbrowser.open
         opener(safe_url)
         return {"ok": True, "url": safe_url}
+
+    # ---------- Treppenwitz 外挂（P4-B：只走 tw CLI 子进程，绝不直写 tw.db） ----------
+    def _tw_bubble(self, text: str) -> None:
+        if not self._on_pet_bubble:
+            return
+        try:
+            self._on_pet_bubble(text)
+        except Exception:  # noqa: BLE001 - 气泡失败绝不影响账本操作结果
+            pass
+
+    def tw_status(self) -> dict[str, Any]:
+        """读取 Treppenwitz 状态摘要；可批准规则数比上次增加时给一次克制的桌宠气泡提示。"""
+        from puppy_agent.plugins.treppenwitz import tw_status as _tw_status
+
+        res = _tw_status()
+        if res.get("ok"):
+            ready = int(res.get("shadow_ready") or 0)
+            if ready > 0 and (self._tw_last_ready_notified is None or ready > self._tw_last_ready_notified):
+                self._tw_bubble("台阶温室里有 %d 条规则养好了，可以去看看～" % ready)
+            self._tw_last_ready_notified = ready
+        return res
+
+    def tw_log(self, text: str) -> dict[str, Any]:
+        """倾诉一句挫败（tw log --source puppy）；仅限用户在面板主动输入的内容。"""
+        from puppy_agent.plugins.treppenwitz import tw_log as _tw_log
+
+        res = _tw_log(text)
+        if res.get("ok"):
+            self._tw_bubble("已记下这次挫折")
+        return res
+
+    def tw_spark(self, text: str) -> dict[str, Any]:
+        """记下一句灵感（tw spark --source puppy）；仅限用户在面板主动输入的内容。"""
+        from puppy_agent.plugins.treppenwitz import tw_spark as _tw_spark
+
+        res = _tw_spark(text)
+        if res.get("ok"):
+            self._tw_bubble("灵感已收进温室")
+        return res
+
+    def tw_approve_list(self) -> dict[str, Any]:
+        """只读列出全部待审 shadow 规则（含白话摘要、版本差异、影子统计）。"""
+        from puppy_agent.plugins.treppenwitz import tw_approve_list as _tw_approve_list
+
+        return _tw_approve_list()
+
+    def tw_approve_action(self, rule_id: int, action: str, force: bool = False, reason: str | None = None) -> dict[str, Any]:
+        """非交互批准 / 拒绝一条 shadow 规则（action=approve|reject，不读 stdin）。"""
+        from puppy_agent.plugins.treppenwitz import tw_approve_action as _tw_approve_action
+
+        res = _tw_approve_action(rule_id, action, force=force, reason=reason)
+        if res.get("ok"):
+            # 以 tw 返回的 action 为准；缺少该字段时（旧版 tw）才回看调用参数
+            label = "已批准" if (
+                res.get("action") == "approved"
+                or str(action or "").strip().lower() == "approve"
+            ) else "已拒绝"
+            self._tw_bubble("%s规则 #%s" % (label, res.get("rule_id", rule_id)))
+        return res
+
+    def tw_undo(self, event_id: int | None = None) -> dict[str, Any]:
+        """撤销一条可撤销的 fired 备份事件（默认最近一条）。"""
+        from puppy_agent.plugins.treppenwitz import tw_undo as _tw_undo
+
+        res = _tw_undo(event_id)
+        if res.get("ok"):
+            self._tw_bubble("已撤销事件 #%s" % res.get("undone_event_id", event_id))
+        return res
 
     # ---------- 对话聊天（千逐三态灵魂 + 技能 + 语音） ----------
     def chat_bootstrap(self, session_id: int | None = None) -> dict[str, Any]:

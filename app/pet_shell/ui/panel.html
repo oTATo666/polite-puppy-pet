@@ -322,6 +322,7 @@
       <button class="tab" data-tab="archaeology">版本谱系（B）</button>
       <button class="tab" data-tab="commitments">承诺账本（C）</button>
       <button class="tab" data-tab="promise">平台互联</button>
+      <button class="tab" data-tab="treppenwitz">台阶账本（Treppenwitz）</button>
       <button class="tab" data-tab="appearance">外观与设置</button>
     </div>
     <span id="health-badge" class="badge warn lg-optical">加载中…</span>
@@ -559,6 +560,55 @@
       </div>
     </section>
 
+    <!-- 4.6 台阶账本（P4-B Treppenwitz 外挂：倾诉/灵感 · 温室待审 · 近期账本；只走 tw CLI 子进程） -->
+    <section class="pane" id="pane-treppenwitz">
+      <div class="card lg-frosted">
+        <div class="row" style="justify-content:space-between;">
+          <div>
+            <h3 style="margin-bottom:4px;">Treppenwitz 台阶账本</h3>
+            <div class="muted" id="tw-meta">经本机 tw CLI 子进程读写，绝不直写 tw.db</div>
+          </div>
+          <div class="row">
+            <span id="tw-avail-badge" class="badge warn lg-optical">待检测</span>
+            <span id="tw-ready-badge" class="badge local lg-optical">可批准 0</span>
+            <button class="btn primary" id="btn-tw-refresh" type="button">刷新</button>
+          </div>
+        </div>
+        <div class="row" id="tw-stats" style="margin-top:10px;">
+          <div class="muted">加载中…</div>
+        </div>
+        <div class="muted" id="tw-error" style="margin-top:6px; color:var(--err-text);"></div>
+      </div>
+
+      <div class="card lg-frosted">
+        <h3>倾诉与灵感（只记录你在这里主动输入的内容，写入前由 Treppenwitz 自动脱敏）</h3>
+        <textarea id="tw-input" rows="3" maxlength="2000" placeholder="刚被什么绊了一下？或突然冒出的半个点子…" style="width:100%; box-sizing:border-box; resize:vertical;"></textarea>
+        <div class="row" style="justify-content:flex-end; margin-top:8px;">
+          <span id="tw-input-feedback" class="muted" style="flex:1;"></span>
+          <button class="btn" id="btn-tw-log" type="button">倾诉挫折（tw log）</button>
+          <button class="btn primary" id="btn-tw-spark" type="button">记下灵感（tw spark）</button>
+        </div>
+      </div>
+
+      <div class="card lg-frosted">
+        <div class="row" style="justify-content:space-between;">
+          <h3 style="margin:0;">温室待审规则（shadow）</h3>
+          <span class="muted" id="tw-approve-count">加载中…</span>
+        </div>
+        <div id="tw-approve-list" style="margin-top:10px; display:flex; flex-direction:column; gap:10px;">
+          <div class="muted">加载中…</div>
+        </div>
+      </div>
+
+      <div class="card lg-frosted">
+        <h3>近期账本（带备份的事件可一键撤销）</h3>
+        <table style="margin-top:6px;">
+          <thead><tr><th>#</th><th>时间</th><th>规则</th><th>类型</th><th>操作</th></tr></thead>
+          <tbody id="tw-events-table"><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- 5. 外观与设置 -->
     <section class="pane" id="pane-appearance">
       <div class="card lg-frosted">
@@ -694,6 +744,7 @@
     else if (tab === "archaeology") loadArchaeology();
     else if (tab === "commitments") loadCommitments();
     else if (tab === "promise") window.__ppnLoadPromiseTab && window.__ppnLoadPromiseTab();
+    else if (tab === "treppenwitz") window.__ppnLoadTreppenwitzTab && window.__ppnLoadTreppenwitzTab();
     else if (tab === "appearance") loadAppearance();
   }
   window.__ppnSwitchTab = switchTab;
@@ -1129,5 +1180,6 @@
 })();
 </script>
 <script src="promise_tab.js"></script>
+<script src="treppenwitz_tab.js"></script>
 </body>
 </html>
