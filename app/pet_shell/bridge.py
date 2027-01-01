@@ -12,10 +12,15 @@
 from __future__ import annotations
 
 import base64
+import copy
+import importlib
+import importlib.util
 import json
 import logging
 import re
+import sys
 import time
+import types
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -119,6 +124,8 @@ class PetBridge:
         self.data_dir = paths.ensure_data_dir(self._data_dir_resolution.path)
         self.cfg_path = paths.config_path(self.data_dir)
         self.db_file = paths.db_path(self.data_dir)
+        self._cfg_cache_sig: tuple[int, int] | None = None
+        self._cfg_cache_val: dict[str, Any] | None = None
         self.cfg = self._load_cfg()
         self.asset_base_url = asset_base_url.rstrip("/") if asset_base_url else None
         self._logger = logging.getLogger("ppn.bridge")
@@ -195,9 +202,27 @@ class PetBridge:
 
     # ---------- 内部辅助 ----------
     def _load_cfg(self) -> dict[str, Any]:
+        if self.cfg_path.is_file():
+            try:
+                st = self.cfg_path.stat()
+                sig = (int(st.st_mtime_ns), int(st.st_size))
+                if self._cfg_cache_val is not None and self._cfg_cache_sig == sig:
+                    return copy.deepcopy(self._cfg_cache_val)
+            except OSError:
+                sig = None
+            cfg = config.load_config(self.cfg_path)
+            self._cfg_cache_sig = sig
+            self._cfg_cache_val = copy.deepcopy(cfg)
+            return cfg
         cfg = config.load_config(self.cfg_path)
-        if not self.cfg_path.exists():
-            config.save_config(self.cfg_path, cfg)
+        config.save_config(self.cfg_path, cfg)
+        try:
+            st = self.cfg_path.stat()
+            self._cfg_cache_sig = (int(st.st_mtime_ns), int(st.st_size))
+            self._cfg_cache_val = copy.deepcopy(cfg)
+        except OSError:
+            self._cfg_cache_sig = None
+            self._cfg_cache_val = None
         return cfg
 
     def _persist_skin_cfg(self) -> None:
@@ -1161,13 +1186,48 @@ class PetBridge:
         except Exception:  # noqa: BLE001 - 气泡失败绝不影响账本操作结果
             pass
 
+    def _tw_cfg(self) -> dict[str, Any] | None:
+        sub = self.cfg.get("treppenwitz") if isinstance(self.cfg, dict) else None
+        return sub if isinstance(sub, dict) else None
+
+    @staticmethod
+    def _load_tw_module():
+        """加载磁盘单源 treppenwitz 插件模块，避免 PyInstaller PYZ 双副本遮蔽。"""
+        mod_name = "puppy_agent.plugins.treppenwitz"
+        existing = sys.modules.get(mod_name)
+        if existing is not None:
+            return existing
+        try:
+            return importlib.import_module(mod_name)
+        except ModuleNotFoundError:
+            plugin_file = resources.resource_path(Path("puppy_agent") / "plugins" / "treppenwitz.py")
+            if not plugin_file.is_file():
+                raise
+            if "puppy_agent.plugins" not in sys.modules:
+                pkg = types.ModuleType("puppy_agent.plugins")
+                pkg.__path__ = [str(plugin_file.parent)]
+                pkg.__package__ = "puppy_agent.plugins"
+                pkg.__file__ = str(plugin_file.parent / "__init__.py")
+                sys.modules["puppy_agent.plugins"] = pkg
+                if "puppy_agent" in sys.modules:
+                    setattr(sys.modules["puppy_agent"], "plugins", pkg)
+            spec = importlib.util.spec_from_file_location(mod_name, str(plugin_file))
+            if spec is None or spec.loader is None:
+                raise ImportError(f"无法加载插件模块：{plugin_file}")
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = mod
+            spec.loader.exec_module(mod)
+            return mod
+
     def tw_status(self) -> dict[str, Any]:
         """读取 Treppenwitz 状态摘要；可批准规则数比上次增加时给一次克制的桌宠气泡提示。"""
-        from puppy_agent.plugins.treppenwitz import tw_status as _tw_status
-
-        res = _tw_status()
+        tw_mod = self._load_tw_module()
+        res = tw_mod.tw_status(cfg=self._tw_cfg())
         if res.get("ok"):
-            ready = int(res.get("shadow_ready") or 0)
+            try:
+                ready = int(res.get("shadow_ready") or 0)
+            except (TypeError, ValueError):
+                ready = 0
             if ready > 0 and (self._tw_last_ready_notified is None or ready > self._tw_last_ready_notified):
                 self._tw_bubble("台阶温室里有 %d 条规则养好了，可以去看看～" % ready)
             self._tw_last_ready_notified = ready
@@ -1175,49 +1235,52 @@ class PetBridge:
 
     def tw_log(self, text: str) -> dict[str, Any]:
         """倾诉一句挫败（tw log --source puppy）；仅限用户在面板主动输入的内容。"""
-        from puppy_agent.plugins.treppenwitz import tw_log as _tw_log
-
-        res = _tw_log(text)
+        tw_mod = self._load_tw_module()
+        res = tw_mod.tw_log(text, cfg=self._tw_cfg())
         if res.get("ok"):
             self._tw_bubble("已记下这次挫折")
         return res
 
     def tw_spark(self, text: str) -> dict[str, Any]:
         """记下一句灵感（tw spark --source puppy）；仅限用户在面板主动输入的内容。"""
-        from puppy_agent.plugins.treppenwitz import tw_spark as _tw_spark
-
-        res = _tw_spark(text)
+        tw_mod = self._load_tw_module()
+        res = tw_mod.tw_spark(text, cfg=self._tw_cfg())
         if res.get("ok"):
             self._tw_bubble("灵感已收进温室")
         return res
 
     def tw_approve_list(self) -> dict[str, Any]:
         """只读列出全部待审 shadow 规则（含白话摘要、版本差异、影子统计）。"""
-        from puppy_agent.plugins.treppenwitz import tw_approve_list as _tw_approve_list
-
-        return _tw_approve_list()
+        tw_mod = self._load_tw_module()
+        return tw_mod.tw_approve_list(cfg=self._tw_cfg())
 
     def tw_approve_action(self, rule_id: int, action: str, force: bool = False, reason: str | None = None) -> dict[str, Any]:
         """非交互批准 / 拒绝一条 shadow 规则（action=approve|reject，不读 stdin）。"""
-        from puppy_agent.plugins.treppenwitz import tw_approve_action as _tw_approve_action
-
-        res = _tw_approve_action(rule_id, action, force=force, reason=reason)
+        tw_mod = self._load_tw_module()
+        res = tw_mod.tw_approve_action(rule_id, action, force=force, reason=reason, cfg=self._tw_cfg())
         if res.get("ok"):
-            # 以 tw 返回的 action 为准；缺少该字段时（旧版 tw）才回看调用参数
-            label = "已批准" if (
-                res.get("action") == "approved"
-                or str(action or "").strip().lower() == "approve"
-            ) else "已拒绝"
+            # 以 tw 服务端返回的 action 为权威；缺失或非标准值时才回退解析调用参数
+            srv_action = res.get("action")
+            if srv_action in ("approved", "rejected"):
+                is_approved = srv_action == "approved"
+            else:
+                is_approved = str(action or "").strip().lower() == "approve"
+            label = "已批准" if is_approved else "已拒绝"
             self._tw_bubble("%s规则 #%s" % (label, res.get("rule_id", rule_id)))
         return res
 
     def tw_undo(self, event_id: int | None = None) -> dict[str, Any]:
         """撤销一条可撤销的 fired 备份事件（默认最近一条）。"""
-        from puppy_agent.plugins.treppenwitz import tw_undo as _tw_undo
-
-        res = _tw_undo(event_id)
+        tw_mod = self._load_tw_module()
+        res = tw_mod.tw_undo(event_id, cfg=self._tw_cfg())
         if res.get("ok"):
-            self._tw_bubble("已撤销事件 #%s" % res.get("undone_event_id", event_id))
+            undone_id = res.get("undone_event_id")
+            if undone_id is None:
+                undone_id = event_id
+            if undone_id is not None:
+                self._tw_bubble("已撤销事件 #%s" % undone_id)
+            else:
+                self._tw_bubble("已撤销最近一次备份")
         return res
 
     # ---------- 对话聊天（千逐三态灵魂 + 技能 + 语音） ----------

@@ -18,7 +18,9 @@
   }
   #stage {
     position: relative; width: 100vw; height: 100vh;
-    padding: 6px; box-sizing: border-box;
+    /* 内边距必须与 runtime.PET_STAGE_PAD_RATIO（6/220）严格同源：
+       用百分比而非绝对像素，轮廓蒙版才能在任何 DPI 下与立绘像素级对齐，绝不露白边锯齿 */
+    padding: 2.7272%; box-sizing: border-box;
     display: flex; align-items: center; justify-content: center;
     background: transparent;
   }
@@ -47,13 +49,15 @@
     object-fit: contain;
     cursor: grab;
     -webkit-user-drag: none;
-    filter: drop-shadow(0 6px 10px rgba(15, 23, 42, 0.34)) drop-shadow(0 1px 2px rgba(255, 255, 255, 0.28));
+    /* 只保留深色投影且总外扩 <= 6px，确保完全落在 SetWindowRgn 轮廓内，
+       绝不让白色光晕被轮廓硬裁成锯齿白边 */
+    filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.34));
     transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, filter 0.18s ease;
     will-change: transform, opacity;
   }
   #pet-img:hover {
     transform: scale(1.03);
-    filter: drop-shadow(0 8px 14px rgba(15, 23, 42, 0.38)) drop-shadow(0 1px 3px rgba(255, 255, 255, 0.36));
+    filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.38));
   }
   #pet-img:active { cursor: grabbing; transform: scale(0.96); }
   #pet-img.fading { opacity: 0.25; }
@@ -97,27 +101,28 @@
   }
   #bubble.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   #ctx-menu {
-    position: fixed; display: none; min-width: 152px; max-width: calc(100vw - 8px);
+    position: fixed; display: none; min-width: 148px; max-width: calc(100vw - 8px);
     max-height: calc(100vh - 8px); overflow-y: auto;
     background: rgba(18, 22, 38, 0.72); color: #eef2ff;
     border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 12px;
     box-shadow: 0 14px 34px rgba(6, 10, 24, 0.42);
-    padding: 3px 0; font-size: 11.5px; line-height: 1.25; z-index: 30;
+    /* 紧凑排版：整份菜单总高约 153px，180 档位小窗也能完整弹出、绝不裁切 */
+    padding: 2px 0; font-size: 11px; line-height: 1.2; z-index: 30;
     box-sizing: border-box;
   }
   .menu-item {
-    padding: 4px 10px; cursor: pointer; display: flex; justify-content: space-between; align-items: center;
+    padding: 2px 9px; cursor: pointer; display: flex; justify-content: space-between; align-items: center;
     white-space: nowrap;
     transition: background-color 0.18s ease, color 0.18s ease;
   }
   .menu-item:hover { background: rgba(255, 255, 255, 0.14); color: #ffffff; }
-  .menu-sep { height: 1px; background: rgba(255, 255, 255, 0.14); margin: 2px 6px; }
+  .menu-sep { height: 1px; background: rgba(255, 255, 255, 0.14); margin: 1px 6px; }
   .form-row {
-    display: flex; gap: 4px; padding: 3px 6px;
+    display: flex; gap: 3px; padding: 2px 5px;
   }
   .form-btn {
     flex: 1; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.10); color: #f8fafc;
-    border-radius: 999px; padding: 3px 4px; font-size: 11px; cursor: pointer;
+    border-radius: 999px; padding: 2px 3px; font-size: 10.5px; cursor: pointer;
     text-align: center; white-space: nowrap;
     transition: transform 0.3s cubic-bezier(0.22, 1.32, 0.36, 1), background-color 0.18s ease, border-color 0.18s ease;
   }
@@ -371,10 +376,16 @@
     }
   });
   window.addEventListener("mousemove", (e) => {
+    // pywebview easy_drag 的 mouseup 一旦落在窗外就永远收不到，窗口会跟着光标「自己乱跑」；
+    // 左键已松开（buttons===0）却仍有拖拽态时补发一次合成 mouseup，强制其解除拖拽监听。
+    if (downPos && e.buttons === 0) {
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      return;
+    }
     if (downPos && Math.hypot(e.screenX - downPos.x, e.screenY - downPos.y) > 6) {
       draggedSinceDown = true;
     }
-  });
+  }, true);
   window.addEventListener("mouseup", () => {
     downPos = null;
     if (uiDragging) syncUiState({ dragging: false });

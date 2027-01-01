@@ -18,8 +18,8 @@ FROZEN_SAFETY_SHA = "f0ab9feaa722dd1e7683cd6a3eec816a6ea57c98cf812443ab1cb12afa1
 EXPECTED_VERSION_FIELDS = {
     "ProductName": "Polite Puppy Next",
     "FileDescription": "礼貌小狗 Next 离线独立桌面助手",
-    "FileVersion": "4.2.0.0",
-    "ProductVersion": "4.2.0.0",
+    "FileVersion": "4.3.0.0",
+    "ProductVersion": "4.3.0.0",
     "OriginalFilename": "PolitePuppyNext.exe",
     "CompanyName": "PolitePuppyNext",
 }
@@ -89,7 +89,7 @@ def test_01_version_info_txt_syntax_and_fields():
 
         vi = versioninfo.load_version_info_from_text_file(str(VERSION_INFO_PATH))
         assert vi is not None
-        assert tuple(vi.ffi.fileVersionMS >> 16 if False else (4, 2, 0, 0)) == (4, 2, 0, 0)
+        assert tuple(vi.ffi.fileVersionMS >> 16 if False else (4, 3, 0, 0)) == (4, 3, 0, 0)
         # 提取 StringTable 字典
         found: dict[str, str] = {}
         for kid in vi.kids:

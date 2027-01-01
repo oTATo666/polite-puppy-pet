@@ -22,6 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.audio.manifest import packaging_violations  # noqa: E402
 
 FORBIDDEN_EXTRA = (".onnx", ".pth", ".pt", ".safetensors", ".pyc")
+REQUIRED_FROZEN_ASSETS = (
+    "_internal/puppy_agent/plugins/treppenwitz.py",
+    "_internal/app/pet_shell/ui/treppenwitz_tab.js",
+)
 MAX_MEMBERS = 50_000
 
 
@@ -30,10 +34,20 @@ def _is_forbidden(name: str) -> bool:
     if low.endswith(FORBIDDEN_EXTRA):
         return True
     parts = [p for p in low.replace("\\", "/").split("/") if p]
-    return any(p in {"__pycache__", ".venv", "user_data", "model", "models"} for p in parts)
+    if any(p in {"__pycache__", ".venv", "user_data", "model", "models"} for p in parts):
+        return True
+    for i in range(len(parts) - 1):
+        if parts[i] == "legacy_v29" and parts[i + 1] == "生成":
+            return True
+    return False
 
 
-def check(zip_path: Path, *, expect_sums: bool = True) -> list[str]:
+def check(
+    zip_path: Path,
+    *,
+    expect_sums: bool = True,
+    require_assets: bool | None = None,
+) -> list[str]:
     problems: list[str] = []
     if not zip_path.is_file():
         return [f"文件不存在：{zip_path}"]
@@ -55,6 +69,23 @@ def check(zip_path: Path, *, expect_sums: bool = True) -> list[str]:
         lib = packaging_violations(names)
         if lib:
             problems.append(f"含曲库/音色 {len(lib)} 项，例如：{lib[:3]}")
+
+        norm_names = {n.replace("\\", "/").lstrip("/") for n in names}
+        is_frozen_zip = any(
+            "/_internal/" in f"/{n}" or n.lower().endswith("politepuppynext.exe")
+            for n in norm_names
+        )
+        need_assets = is_frozen_zip if require_assets is None else bool(require_assets)
+        if need_assets:
+            missing_assets = [
+                rel for rel in REQUIRED_FROZEN_ASSETS
+                if not any(
+                    n.lower() == rel.lower() or n.lower().endswith("/" + rel.lower())
+                    for n in norm_names
+                )
+            ]
+            if missing_assets:
+                problems.append(f"缺少必需发布资产 {len(missing_assets)} 项：{missing_assets}")
 
         if zf.testzip() is not None:
             problems.append("zip 内部 CRC 校验失败（有损坏成员）")
@@ -93,10 +124,15 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("zip_path")
     ap.add_argument("--no-sums", action="store_true", help="不要求 SHA256SUMS.txt")
+    ap.add_argument("--require-assets", action="store_true", help="强制要求包含冻结发行版必需插件与前端资产")
     args = ap.parse_args()
 
     path = Path(args.zip_path)
-    problems = check(path, expect_sums=not args.no_sums)
+    problems = check(
+        path,
+        expect_sums=not args.no_sums,
+        require_assets=True if args.require_assets else None,
+    )
     size_mb = round(path.stat().st_size / 1048576, 2) if path.is_file() else 0
     print(f"[release] {path.name} · {size_mb} MB")
     if problems:

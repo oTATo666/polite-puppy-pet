@@ -48,6 +48,35 @@
     renderEvents([], "暂不可用");
   }
 
+  function restoreBtn(btn) {
+    if (!btn) return;
+    btn.disabled = false;
+    if (btn.dataset && btn.dataset.label) {
+      btn.textContent = btn.dataset.label;
+      delete btn.dataset.label;
+    }
+  }
+
+  function formatLocalTime(iso) {
+    const raw = String(iso || "");
+    if (!raw) return "";
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) {
+      return raw.slice(0, 19).replace("T", " ");
+    }
+    const pad = (n) => String(n).padStart(2, "0");
+    return (
+      d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+      " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds())
+    );
+  }
+
+  function extractRuleLevel(rule, firstLine) {
+    if (rule && rule.level) return String(rule.level);
+    const m = String(firstLine || "").match(/(?:模式|mode)[：:]\s*([a-zA-Z0-9_-]+)/i);
+    return m ? m[1] : "";
+  }
+
   function armConfirm(btn, label) {
     if (btn.dataset.confirm === "1") {
       // 第二次点击 = 确认执行：立刻清掉回退定时器并复位标记，
@@ -89,7 +118,7 @@
       if (stats) {
         stats.replaceChildren();
         stats.appendChild(makeEl("div", missing
-          ? "未找到 Treppenwitz 环境：可通过环境变量 TREPPENWITZ_PYTHON / TREPPENWITZ_ROOT 指定安装位置。"
+          ? "未找到 Treppenwitz 环境：可在 user_data/config.json 的 treppenwitz 字段或环境变量 TREPPENWITZ_PYTHON / TREPPENWITZ_ROOT 指定安装位置。"
           : "状态暂时读不到，稍后点「刷新」再试。", "muted"));
       }
       renderEvents([]);
@@ -117,8 +146,31 @@
         "温室：新原料 " + Number(ferment.raw_new || 0) +
         " · 发酵中 " + Number(ferment.seeds_fermenting || 0) +
         " · 堆肥 " + Number(ferment.seeds_compost || 0), "badge lg-optical"));
+      if (Array.isArray(res.allowed_roots)) {
+        const roots = res.allowed_roots.map((x) => String(x)).filter(Boolean);
+        const rootBadge = makeEl(
+          "span",
+          roots.length ? ("保护目录 " + roots.length + " 个") : "保护目录未配置（备份停用）",
+          "badge lg-optical " + (roots.length ? "local" : "warn")
+        );
+        rootBadge.title = roots.length
+          ? ("Treppenwitz 允许备份的目录范围：\n" + roots.join("\n"))
+          : "allowed_roots 为空，所有 backup 规则将跳过备份";
+        stats.appendChild(rootBadge);
+      }
       if (res.config_warning) {
-        stats.appendChild(makeEl("span", "配置告警：" + String(res.config_warning), "badge warn lg-optical"));
+        const warnBox = makeEl("div", "配置告警：" + String(res.config_warning));
+        warnBox.style.flex = "1 0 100%";
+        warnBox.style.whiteSpace = "normal";
+        warnBox.style.wordBreak = "break-word";
+        warnBox.style.padding = "6px 10px";
+        warnBox.style.borderRadius = "10px";
+        warnBox.style.fontSize = "12px";
+        warnBox.style.fontWeight = "600";
+        warnBox.style.border = "1px solid var(--warn-border)";
+        warnBox.style.background = "var(--warn-bg)";
+        warnBox.style.color = "var(--warn-text)";
+        stats.appendChild(warnBox);
       }
     }
     renderEvents(Array.isArray(res.recent_events) ? res.recent_events : []);
@@ -139,7 +191,7 @@
     events.forEach((ev) => {
       const tr = makeEl("tr");
       tr.appendChild(makeEl("td", String(ev.id)));
-      tr.appendChild(makeEl("td", String(ev.ts || "").slice(0, 19).replace("T", " ")));
+      tr.appendChild(makeEl("td", formatLocalTime(ev.ts)));
       tr.appendChild(makeEl("td", ev.rule_id === null || ev.rule_id === undefined ? "-" : "#" + String(ev.rule_id)));
       tr.appendChild(makeEl("td", String(ev.kind || "")));
       const tdOp = makeEl("td");
@@ -182,18 +234,27 @@
       card.style.borderRadius = "12px";
 
       const left = makeEl("div");
-      left.style.flex = "1 1 auto";
+      left.style.flex = "1 1 280px";
       left.style.minWidth = "0";
       // 影子统计只用于决定按钮文案；卡片正文统一取 human_summary（已含影子统计 / 版本差异 / 灵感）
       const stats = r.shadow_stats || {};
-      const title = makeEl("div");
+      const lines = String(r.human_summary || "").split("\n");
+      const level = extractRuleLevel(r, lines[0]);
+      const titleRow = makeEl("div", null, "row");
+      titleRow.style.gap = "6px";
+      const title = makeEl("span");
       title.style.fontWeight = "600";
       title.textContent = "规则 #" + String(r.id) + " · v" + String(r.version) +
         (r.parent_id === null || r.parent_id === undefined ? "" : "（升级自 #" + String(r.parent_id) + "）") +
         " · 来源 " + String(r.source || "");
-      left.appendChild(title);
+      titleRow.appendChild(title);
+      if (level) {
+        const low = level.toLowerCase();
+        const modeText = low === "silent" ? "静默 (silent)" : (low === "hint" ? "提醒 (hint)" : level);
+        titleRow.appendChild(makeEl("span", modeText, "badge lg-optical " + (low === "silent" ? "ok" : "local")));
+      }
+      left.appendChild(titleRow);
 
-      const lines = String(r.human_summary || "").split("\n");
       const summary = makeEl("div", lines.slice(1).join("\n") || lines[0] || "", "muted");
       summary.style.whiteSpace = "pre-wrap";
       summary.style.wordBreak = "break-word";
@@ -338,7 +399,11 @@
 
   async function approveAction(rid, act, force, btn) {
     const api = getApi();
-    if (!api || !api.tw_approve_action) return;
+    if (!api || !api.tw_approve_action) {
+      renderNoApi();
+      restoreBtn(btn);
+      return;
+    }
     btn.disabled = true;
     try {
       const res = await api.tw_approve_action(Number(rid), act, Boolean(force), null);
@@ -347,17 +412,21 @@
         await loadTab();
       } else {
         renderError((res && res.error) || "操作失败");
-        btn.disabled = false;
+        restoreBtn(btn);
       }
     } catch (e) {
       renderError("操作失败：" + (e && e.message ? e.message : e));
-      btn.disabled = false;
+      restoreBtn(btn);
     }
   }
 
   async function undoEvent(eid, btn) {
     const api = getApi();
-    if (!api || !api.tw_undo) return;
+    if (!api || !api.tw_undo) {
+      renderNoApi();
+      restoreBtn(btn);
+      return;
+    }
     btn.disabled = true;
     try {
       const res = await api.tw_undo(Number(eid));
@@ -366,11 +435,11 @@
         await loadTab();
       } else {
         renderError((res && res.error) || "撤销失败");
-        btn.disabled = false;
+        restoreBtn(btn);
       }
     } catch (e) {
       renderError("撤销失败：" + (e && e.message ? e.message : e));
-      btn.disabled = false;
+      restoreBtn(btn);
     }
   }
 

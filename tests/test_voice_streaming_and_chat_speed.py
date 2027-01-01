@@ -182,13 +182,14 @@ def test_daily_chat_acceleration_vs_tool_query_preservation(tmp_path):
     assert r_casual["casual_chat"] is True
     assert len(deltas) == 2
     assert captured_reqs[-1]["max_tokens"] == CASUAL_CHAT_MAX_TOKENS
-    assert "日常闲聊" in captured_reqs[-1]["system"]
+    assert "日常闲聊" in captured_reqs[-1]["user"]
+    assert captured_reqs[-1]["system"] == ""
 
     r_query = engine.send("帮我详细分析一下这段代码报错的步骤", form="academy", tier_call_fn=_fake_tier)
     assert r_query["ok"] is True
     assert r_query["casual_chat"] is False
     assert captured_reqs[-1]["max_tokens"] >= 160
-    assert "日常闲聊" not in captured_reqs[-1]["system"]
+    assert "日常闲聊" not in captured_reqs[-1]["user"]
 
     # safety.py 冻结哈希零改动校验
     assert hashlib.sha256((REPO_ROOT / "puppy_agent" / "core" / "safety.py").read_bytes()).hexdigest() == FROZEN_SAFETY_SHA

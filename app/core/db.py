@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -13,6 +14,8 @@ from app.core import paths
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 _MIGRATION_NAME = re.compile(r"^(\d{4})_[A-Za-z0-9_\-]+\.sql$")
+_MIGRATED_LOCK = threading.Lock()
+_MIGRATED_SIGS: dict[str, tuple[int, int]] = {}
 
 
 class MigrationError(RuntimeError):
@@ -28,6 +31,9 @@ def connect(db_file: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    conn.execute("PRAGMA cache_size=-8000")
+    conn.execute("PRAGMA mmap_size=67108864")
     return conn
 
 
@@ -96,6 +102,25 @@ def apply_migrations(
 
 
 def init_db(db_file: Path | None = None) -> sqlite3.Connection:
-    conn = connect(db_file)
+    target = (Path(db_file) if db_file else paths.db_path()).resolve()
+    key = str(target)
+    existed_before = target.is_file()
+    conn = connect(target)
+    if existed_before:
+        try:
+            st = target.stat()
+            sig = (int(st.st_ino), int(st.st_ctime_ns))
+        except OSError:
+            sig = None
+        if sig is not None:
+            with _MIGRATED_LOCK:
+                if _MIGRATED_SIGS.get(key) == sig:
+                    return conn
     apply_migrations(conn)
+    try:
+        st = target.stat()
+        with _MIGRATED_LOCK:
+            _MIGRATED_SIGS[key] = (int(st.st_ino), int(st.st_ctime_ns))
+    except OSError:
+        pass
     return conn

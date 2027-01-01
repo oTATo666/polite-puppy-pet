@@ -86,7 +86,7 @@
   drawer.id = "ppn-next-drawer";
   drawer.innerHTML = `
     <div id="ppn-next-drawer-bar">
-      <span>🐶 礼貌小狗 Next · 日报 / 验包 / 谱系 / 承诺 / 双皮外观</span>
+      <span>🐶 礼貌小狗 Next · 日报 / 验包 / 谱系 / 承诺 / 账本 / 双皮</span>
       <button id="ppn-next-close">收起 ✕</button>
     </div>
     <iframe id="ppn-next-frame" src="${drawerUrl}"></iframe>
@@ -98,14 +98,38 @@
 
   const frame = drawer.querySelector("#ppn-next-frame");
   const closeBtn = drawer.querySelector("#ppn-next-close");
+  let frameLoaded = false;
+  let pendingTab = "";
+
+  function sendSwitchTab(tab) {
+    if (!tab || !frame || !frame.contentWindow) return;
+    try {
+      frame.contentWindow.postMessage({ type: "ppn:switchTab", tab: String(tab) }, "*");
+    } catch (_e) {}
+  }
+
+  if (frame) {
+    frame.addEventListener("load", () => {
+      frameLoaded = true;
+      if (pendingTab) {
+        const target = pendingTab;
+        pendingTab = "";
+        sendSwitchTab(target);
+      }
+    });
+  }
 
   function openDrawer(tab) {
     backdrop.classList.add("open");
     drawer.classList.add("open");
-    if (tab && frame && frame.contentWindow) {
-      try {
-        frame.contentWindow.postMessage({ type: "ppn:switchTab", tab: String(tab) }, "*");
-      } catch (_e) {}
+    if (tab) {
+      pendingTab = String(tab);
+      if (frameLoaded) {
+        pendingTab = "";
+        sendSwitchTab(tab);
+      } else {
+        sendSwitchTab(tab);
+      }
     }
   }
   function closeDrawer() {

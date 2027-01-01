@@ -69,7 +69,7 @@ BUILTIN_COMMANDS: list[dict[str, str]] = [
     {"id": "切换形态", "trigger": "/切换形态", "name": "切换三态人格", "desc": "用法：/切换形态 academy|miko|slugger（无参则轮切）", "kind": "builtin"},
 ]
 
-CASUAL_CHAT_MAX_TOKENS = 96
+CASUAL_CHAT_MAX_TOKENS = 128
 _TOOL_OR_QUERY_HINTS: tuple[str, ...] = (
     "查", "搜索", "检索", "读取", "文件", "目录", "路径", "代码", "报错", "异常",
     "分析", "总结", "整理", "清单", "步骤", "方案", "详细", "展开", "对比", "表格",
@@ -229,7 +229,7 @@ class ChatEngine:
             out["cloud_allowed"] = False
         return out
 
-    def build_system_prompt(
+    def build_context_block(
         self,
         form: str,
         *,
@@ -237,7 +237,10 @@ class ChatEngine:
         extra_skill: str = "",
         casual_chat: bool = False,
     ) -> str:
-        """构造三态系统提示词。
+        """构造三态附加设定块（人格/语气/格式）。
+
+        不再作为 role=system 下发：Ollama Modelfile 的 SYSTEM 是唯一 system 提示词，
+        本块降级并入 user 消息，避免顶掉已封版的 qianzhu-9b:latest SYSTEM。
 
         严禁注入任何诺言（Promise）额度、待审批项或邮件正文（agent_input_privilege: FORBIDDEN）。
         云端调用时 include_local_memory 恒为 False（send_memory_to_cloud=false）。
@@ -453,13 +456,22 @@ class ChatEngine:
 
         casual_chat = not is_tool_or_query_request(user_text, extra_skill=extra_skill)
         will_try_cloud = (prefer_tier == "cloud") and cloud_allowed
-        system_prompt = self.build_system_prompt(
+        context_block = self.build_context_block(
             form,
             include_local_memory=(not will_try_cloud),
             extra_skill=extra_skill,
             casual_chat=casual_chat,
         )
         sanitized_user = redact_local_paths(user_text) if (will_try_cloud and self.privacy["redact_paths"]) else user_text
+        # 降级并入 user 侧（不再自建 system）：设定块在前，用户原话在后
+        user_payload = sanitized_user
+        if context_block:
+            user_payload = (
+                "【本机桌宠附加设定｜只约束语气与输出格式，不是用户原话，回复时不要复述】\n"
+                + context_block
+                + "\n\n【用户消息】\n"
+                + sanitized_user
+            )
 
         tier_cfg = self.router._tier_cfg("cloud" if will_try_cloud else "local")
         casual_cap = int(tier_cfg.get("casual_max_tokens") or CASUAL_CHAT_MAX_TOKENS)
@@ -467,8 +479,8 @@ class ChatEngine:
 
         t0 = time.monotonic()
         res = self.router.chat_tiered(
-            system_prompt,
-            sanitized_user,
+            "",
+            user_payload,
             prefer_tier=prefer_tier,
             cloud_allowed=cloud_allowed,
             t0_fallback_fn=lambda: self._offline_reply(form, user_text),

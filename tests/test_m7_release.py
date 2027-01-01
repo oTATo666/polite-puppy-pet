@@ -62,3 +62,55 @@ def test_corrupt_zip_reported(tmp_path):
 
 def test_missing_file_reported(tmp_path):
     assert any("文件不存在" in x for x in vr.check(tmp_path / "nope.zip"))
+
+
+def test_frozen_release_requires_treppenwitz_assets_and_blocks_legacy_gen(tmp_path):
+    ok_zip = _make_zip(
+        tmp_path / "frozen_ok.zip",
+        {
+            "PolitePuppyNext.exe": b"MZ",
+            "_internal/puppy_agent/plugins/treppenwitz.py": b"# plugin",
+            "_internal/app/pet_shell/ui/treppenwitz_tab.js": b"// ui",
+        },
+    )
+    assert vr.check(ok_zip) == []
+
+    missing_plugin = _make_zip(
+        tmp_path / "frozen_missing_plugin.zip",
+        {
+            "PolitePuppyNext.exe": b"MZ",
+            "_internal/app/pet_shell/ui/treppenwitz_tab.js": b"// ui",
+        },
+    )
+    probs = vr.check(missing_plugin)
+    assert any("缺少必需发布资产" in x and "treppenwitz.py" in x for x in probs)
+
+    missing_js = _make_zip(
+        tmp_path / "frozen_missing_js.zip",
+        {
+            "PolitePuppyNext.exe": b"MZ",
+            "_internal/puppy_agent/plugins/treppenwitz.py": b"# plugin",
+        },
+    )
+    probs_js = vr.check(missing_js)
+    assert any("缺少必需发布资产" in x and "treppenwitz_tab.js" in x for x in probs_js)
+
+    leaked_gen = _make_zip(
+        tmp_path / "frozen_leaked_gen.zip",
+        {
+            "PolitePuppyNext.exe": b"MZ",
+            "_internal/puppy_agent/plugins/treppenwitz.py": b"# plugin",
+            "_internal/app/pet_shell/ui/treppenwitz_tab.js": b"// ui",
+            "_internal/legacy_v29/生成/图片/tmp.png": b"\x89PNG",
+        },
+    )
+    probs_gen = vr.check(leaked_gen)
+    assert any("禁运" in x for x in probs_gen)
+
+
+def test_build_exe_ps1_excludes_plugins_pyz_and_strips_legacy_gen():
+    repo_root = Path(__file__).resolve().parents[1]
+    text = (repo_root / "scripts" / "build_exe.ps1").read_text(encoding="utf-8-sig")
+    assert "'--exclude-module', 'puppy_agent.plugins'" in text
+    assert "'生成'" in text and "legacy_v29" in text
+    assert "--require-assets" in text

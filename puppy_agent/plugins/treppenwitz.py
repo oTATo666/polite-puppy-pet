@@ -26,8 +26,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 from ..core.plugin import Plugin, PluginManifest, RiskLevel, ToolSpec
@@ -48,25 +50,112 @@ _log = logging.getLogger("ppn.tw")
 # ------------------------------------------------------------------ 子进程通道
 
 
-def resolve_tw_env() -> dict:
-    """定位 Treppenwitz 的 Python 解释器与工作目录；不存在时返回 ``ok=False``（绝不抛异常）。"""
-    python = (os.environ.get("TREPPENWITZ_PYTHON") or "").strip() or DEFAULT_TW_PYTHON
-    root = (os.environ.get("TREPPENWITZ_ROOT") or "").strip() or DEFAULT_TW_ROOT
+def _discover_sibling_root() -> str:
+    """按运行态定位同级 / 祖父级 Treppenwitz 目录，供未配环境变量时的冻结版自动回退。"""
+    try:
+        base = (
+            Path(sys.executable).resolve().parent
+            if getattr(sys, "frozen", False)
+            else Path(__file__).resolve().parents[2]
+        )
+    except OSError:
+        return ""
+    for cand in (base.parent / "Treppenwitz", base.parent.parent / "Treppenwitz"):
+        try:
+            if cand.is_dir() and (
+                (cand / "src" / "tw" / "__init__.py").is_file()
+                or (cand / ".venv" / "Scripts" / "python.exe").is_file()
+            ):
+                return str(cand)
+        except OSError:
+            continue
+    return ""
+
+
+def _resolve_timeout_s(timeout_s: float | None, cfg) -> float:
+    """解析有效子进程超时（显式入参 > config.json treppenwitz.timeout_s > 默认 5.0s）。"""
+    if timeout_s is not None and not isinstance(timeout_s, bool):
+        try:
+            val = float(timeout_s)
+            if math.isfinite(val) and val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    if isinstance(cfg, dict):
+        raw = cfg.get("timeout_s")
+        if raw is not None and not isinstance(raw, bool):
+            try:
+                val = float(raw)
+                if math.isfinite(val) and 0 < val <= 120:
+                    return val
+            except (TypeError, ValueError):
+                pass
+    return TW_TIMEOUT_S
+
+
+def resolve_tw_env(cfg=None) -> dict:
+    """定位 Treppenwitz 的 Python 解释器与工作目录；不存在时返回 ``ok=False``（绝不抛异常）。
+
+    优先级：环境变量 ``TREPPENWITZ_PYTHON`` / ``TREPPENWITZ_ROOT``
+    > ``config.json`` 的 ``treppenwitz`` 段 > 同级目录探测 > 默认常量。
+    """
+    cfg_dict = cfg if isinstance(cfg, dict) else {}
+    env_py = (os.environ.get("TREPPENWITZ_PYTHON") or "").strip()
+    env_root = (os.environ.get("TREPPENWITZ_ROOT") or "").strip()
+    cfg_py = str(cfg_dict.get("python") or "").strip()
+    cfg_root = str(cfg_dict.get("root") or "").strip()
+
+    if env_root:
+        root, root_source = env_root, "env"
+    elif cfg_root:
+        root, root_source = cfg_root, "config"
+    else:
+        sibling = _discover_sibling_root()
+        if sibling:
+            root, root_source = sibling, "sibling"
+        else:
+            root, root_source = DEFAULT_TW_ROOT, "default"
+
+    if env_py:
+        python = env_py
+    elif cfg_py:
+        python = cfg_py
+    elif root_source in ("env", "config", "sibling"):
+        python = str(Path(root) / ".venv" / "Scripts" / "python.exe")
+    else:
+        python = DEFAULT_TW_PYTHON
+
     try:
         python_ok = Path(python).is_file()
         root_ok = Path(root).is_dir()
     except (OSError, ValueError):
         python_ok = root_ok = False
     if not python_ok:
-        return {"ok": False, "python": python, "root": root,
-                "error": "Treppenwitz Python 解释器不存在：%s（可用 TREPPENWITZ_PYTHON 指定）" % python}
+        return {
+            "ok": False,
+            "python": python,
+            "root": root,
+            "source": root_source,
+            "error": (
+                "Treppenwitz Python 解释器不存在：%s"
+                "（可在 config.json 的 treppenwitz.python 或环境变量 TREPPENWITZ_PYTHON 指定）" % python
+            ),
+        }
     if not root_ok:
-        return {"ok": False, "python": python, "root": root,
-                "error": "Treppenwitz 工作目录不存在：%s（可用 TREPPENWITZ_ROOT 指定）" % root}
-    return {"ok": True, "python": python, "root": root, "error": ""}
+        return {
+            "ok": False,
+            "python": python,
+            "root": root,
+            "source": root_source,
+            "error": (
+                "Treppenwitz 工作目录不存在：%s"
+                "（可在 config.json 的 treppenwitz.root 或环境变量 TREPPENWITZ_ROOT 指定）" % root
+            ),
+        }
+    return {"ok": True, "python": python, "root": root, "source": root_source, "error": ""}
 
 
-def run_tw(args, *, timeout_s: float = TW_TIMEOUT_S, env=None) -> dict:
+def run_tw(args, *, timeout_s: float | None = None, env=None, cfg=None) -> dict:
     """执行 ``python -m tw <args>`` 并解析其单段 JSON 输出（Fail-Open，绝不抛异常）。
 
     返回统一结构：``{"ok", "available", "returncode", ...tw 文档字段}``；
@@ -76,15 +165,22 @@ def run_tw(args, *, timeout_s: float = TW_TIMEOUT_S, env=None) -> dict:
     argv = [str(a) for a in (args or [])]
     if not argv:
         return {"ok": False, "available": False, "error": "tw 子命令不能为空"}
-    located = resolve_tw_env()
+    located = resolve_tw_env(cfg=cfg)
     if not located.get("ok"):
         _log.warning("tw %s 不可用：%s", argv[0], located.get("error"))
         return {"ok": False, "available": False, "error": located.get("error", "Treppenwitz 不可用")}
+    eff_timeout = _resolve_timeout_s(timeout_s, cfg)
     cmd = [located["python"], "-m", "tw", *argv]
     if env is None:
         # 复制宿主环境并剥离 PYTHONHOME / PYTHONPATH（保留 TW_HOME），防止小狗宿主的
-        # Python 环境变量污染 Treppenwitz\.venv 解释器
+        # Python 环境变量污染 Treppenwitz 解释器；若目标根存在 src/tw 则补上 src 兜底非 editable 解释器
         env = {k: v for k, v in os.environ.items() if k.upper() not in _TW_ENV_STRIP}
+        src_dir = Path(located["root"]) / "src"
+        try:
+            if (src_dir / "tw" / "__init__.py").is_file():
+                env["PYTHONPATH"] = str(src_dir)
+        except OSError:
+            pass
     try:
         proc = subprocess.run(
             cmd,
@@ -93,15 +189,15 @@ def run_tw(args, *, timeout_s: float = TW_TIMEOUT_S, env=None) -> dict:
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout_s,
+            timeout=eff_timeout,
             shell=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             env=env,
         )
     except subprocess.TimeoutExpired:
-        _log.warning("tw %s 超时（%.1fs）", argv[0], timeout_s)
+        _log.warning("tw %s 超时（%.1fs）", argv[0], eff_timeout)
         return {"ok": False, "available": True, "returncode": None,
-                "error": "tw %s 超时（%.1fs）" % (argv[0], timeout_s), "timeout_s": timeout_s}
+                "error": "tw %s 超时（%.1fs）" % (argv[0], eff_timeout), "timeout_s": eff_timeout}
     except OSError as exc:
         _log.warning("tw %s 无法启动：%s", argv[0], exc)
         return {"ok": False, "available": False, "returncode": None,
@@ -150,12 +246,12 @@ def _clean_text(text, *, single_line: bool = True) -> str:
     return " ".join(raw.split()) if single_line else raw
 
 
-def tw_status() -> dict:
+def tw_status(*, cfg=None) -> dict:
     """``tw status --json``：规则/待审/温室/近期事件摘要。"""
-    return run_tw(["status", "--json"])
+    return run_tw(["status", "--json"], cfg=cfg)
 
 
-def tw_log(text) -> dict:
+def tw_log(text, *, cfg=None) -> dict:
     """``tw log --source puppy --json``：把一句挫败/摩擦写进待处理队列（用户主动输入）。"""
     msg = _clean_text(text)
     if not msg:
@@ -164,10 +260,10 @@ def tw_log(text) -> dict:
         return {"ok": False, "available": True,
                 "error": "倾诉内容过长（≤%d 字）" % TW_MAX_TEXT_LEN}
     # ``--`` 之后的正文一律按位置参数处理，正文以 ``-`` 开头也不会被当成选项
-    return run_tw(["log", "--source", TW_SOURCE_PUPPY, "--json", "--", msg])
+    return run_tw(["log", "--source", TW_SOURCE_PUPPY, "--json", "--", msg], cfg=cfg)
 
 
-def tw_spark(text) -> dict:
+def tw_spark(text, *, cfg=None) -> dict:
     """``tw spark --source puppy --json``：把半成品灵感丢进发酵池（用户主动输入）。"""
     msg = _clean_text(text, single_line=False)
     if not msg:
@@ -175,12 +271,12 @@ def tw_spark(text) -> dict:
     if len(msg) > TW_MAX_TEXT_LEN:
         return {"ok": False, "available": True,
                 "error": "灵感内容过长（≤%d 字）" % TW_MAX_TEXT_LEN}
-    return run_tw(["spark", "--source", TW_SOURCE_PUPPY, "--json", "--", msg])
+    return run_tw(["spark", "--source", TW_SOURCE_PUPPY, "--json", "--", msg], cfg=cfg)
 
 
-def tw_approve_list() -> dict:
+def tw_approve_list(*, cfg=None) -> dict:
     """``tw approve --list-json``：只读列出全部 shadow 规则，统一放在 ``rules`` 键下。"""
-    res = run_tw(["approve", "--list-json"])
+    res = run_tw(["approve", "--list-json"], cfg=cfg)
     rules = res.pop("result", None)
     res["rules"] = rules if isinstance(rules, list) else []
     return res
@@ -197,7 +293,7 @@ def _positive_id(value) -> int | None:
     return parsed if parsed >= 1 else None
 
 
-def tw_approve_action(rule_id, action: str, *, force: bool = False, reason=None) -> dict:
+def tw_approve_action(rule_id, action: str, *, force: bool = False, reason=None, cfg=None) -> dict:
     """非交互批准 / 拒绝一条 shadow 规则（不读 stdin）。参数不合法时绝不拉起子进程。"""
     rid = _positive_id(rule_id)
     if rid is None:
@@ -215,10 +311,10 @@ def tw_approve_action(rule_id, action: str, *, force: bool = False, reason=None)
             argv.append(f"--reason={clean_reason}")
     else:
         return {"ok": False, "available": True, "error": "action 只能是 approve / reject"}
-    return run_tw(argv)
+    return run_tw(argv, cfg=cfg)
 
 
-def tw_undo(event_id=None) -> dict:
+def tw_undo(event_id=None, *, cfg=None) -> dict:
     """``tw undo [event_id] --json``：撤销一条可撤销的 fired 备份事件。"""
     argv = ["undo"]
     if event_id is not None:
@@ -227,7 +323,7 @@ def tw_undo(event_id=None) -> dict:
             return {"ok": False, "available": True, "error": "event_id 必须是正整数"}
         argv.append(str(eid))
     argv.append("--json")
-    return run_tw(argv)
+    return run_tw(argv, cfg=cfg)
 
 
 # ------------------------------------------------------------------ 插件
@@ -246,6 +342,14 @@ class TreppenwitzPlugin(Plugin):
     def setup(self, ctx) -> None:
         self.ctx = ctx
 
+    def _tw_cfg(self):
+        cfg = getattr(getattr(self, "ctx", None), "config", None)
+        if isinstance(cfg, dict):
+            sub = cfg.get("treppenwitz")
+            if isinstance(sub, dict):
+                return sub
+        return None
+
     def tools(self) -> list:
         _id = {"type": "object", "properties": {}}
         return [
@@ -254,7 +358,7 @@ class TreppenwitzPlugin(Plugin):
                 description="读取 Treppenwitz 状态摘要：各状态规则数、待审 shadow 数、温室发酵/堆肥数、近期事件（只读，本机子进程）",
                 risk=RiskLevel.LOW,
                 parameters=_id,
-                invoke=lambda _a: tw_status(),
+                invoke=lambda _a: tw_status(cfg=self._tw_cfg()),
                 tags=["Treppenwitz", "只读"],
                 data_class="local_only",
                 idempotent=True,
@@ -265,7 +369,7 @@ class TreppenwitzPlugin(Plugin):
                 description="只读列出 Treppenwitz 全部待审（shadow）规则：白话摘要、版本差异、影子统计",
                 risk=RiskLevel.LOW,
                 parameters=_id,
-                invoke=lambda _a: tw_approve_list(),
+                invoke=lambda _a: tw_approve_list(cfg=self._tw_cfg()),
                 tags=["Treppenwitz", "只读"],
                 data_class="local_only",
                 idempotent=True,
@@ -281,7 +385,7 @@ class TreppenwitzPlugin(Plugin):
                     "properties": {"text": {"type": "string", "description": "一句话挫败摘要（≤2000 字）"}},
                     "required": ["text"],
                 },
-                invoke=lambda a: tw_log(a.get("text")),
+                invoke=lambda a: tw_log(a.get("text"), cfg=self._tw_cfg()),
                 tags=["Treppenwitz", "倾诉"],
                 data_class="local_only",
                 timeout_s=6,
@@ -296,7 +400,7 @@ class TreppenwitzPlugin(Plugin):
                     "properties": {"text": {"type": "string", "description": "一句灵感（≤2000 字）"}},
                     "required": ["text"],
                 },
-                invoke=lambda a: tw_spark(a.get("text")),
+                invoke=lambda a: tw_spark(a.get("text"), cfg=self._tw_cfg()),
                 tags=["Treppenwitz", "灵感"],
                 data_class="local_only",
                 timeout_s=6,
@@ -316,7 +420,11 @@ class TreppenwitzPlugin(Plugin):
                     "required": ["rule_id", "action"],
                 },
                 invoke=lambda a: tw_approve_action(
-                    a.get("rule_id"), a.get("action"), force=bool(a.get("force")), reason=a.get("reason")
+                    a.get("rule_id"),
+                    a.get("action"),
+                    force=bool(a.get("force")),
+                    reason=a.get("reason"),
+                    cfg=self._tw_cfg(),
                 ),
                 tags=["Treppenwitz", "审批"],
                 data_class="local_only",
@@ -332,7 +440,7 @@ class TreppenwitzPlugin(Plugin):
                     "properties": {"event_id": {"type": "integer", "description": "要撤销的事件 ID"}},
                     "required": ["event_id"],
                 },
-                invoke=lambda a: tw_undo(a.get("event_id")),
+                invoke=lambda a: tw_undo(a.get("event_id"), cfg=self._tw_cfg()),
                 tags=["Treppenwitz", "撤销"],
                 data_class="local_only",
                 timeout_s=6,

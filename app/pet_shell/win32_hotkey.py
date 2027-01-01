@@ -448,6 +448,26 @@ def get_window_dpi(hwnd: int) -> int:
     return 96
 
 
+def get_window_physical_size(hwnd: int) -> tuple[int, int]:
+    """读取窗口当前真实物理像素尺寸（GetWindowRect，失败返回 (0, 0)）。
+
+    透明宠窗在 pywebview 里先按含边框的 Size 创建、再切 frameless，WinForms 会把外框
+    收缩成「原客户区」尺寸；因此绝不能用「逻辑尺寸 × DPI」推算蒙版，必须读真实外框。
+    """
+    if sys.platform != "win32" or not hwnd:
+        return (0, 0)
+    try:
+        rect = wintypes.RECT()
+        if ctypes.windll.user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
+            w = int(rect.right) - int(rect.left)
+            h = int(rect.bottom) - int(rect.top)
+            if w > 0 and h > 0:
+                return (w, h)
+    except Exception:  # noqa: BLE001
+        pass
+    return (0, 0)
+
+
 def get_pywebview_hwnd(win: Any) -> int:
     """从 pywebview WinForms 窗口提取原生 HWND（无则返回 0）。"""
     if win is None or sys.platform != "win32":

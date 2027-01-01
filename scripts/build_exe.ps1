@@ -30,6 +30,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $repo = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $repo 'dist\release' }
+if (-not [System.IO.Path]::IsPathRooted($OutDir)) {
+    $OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+}
 if (-not $PythonExe) { $PythonExe = Join-Path $repo '.venv\Scripts\python.exe' }
 
 function Step($msg) { Write-Host "[build] $msg" -ForegroundColor Cyan }
@@ -73,6 +76,7 @@ $pyiArgs = @(
     '--collect-submodules', 'pystray',
     '--collect-submodules', 'imap_tools',
     '--collect-submodules', 'pptx',
+    '--exclude-module', 'puppy_agent.plugins',
     '--add-data', ((Join-Path $repo 'app\pet_shell\ui') + ';app\pet_shell\ui'),
     '--add-data', ((Join-Path $repo 'app\pet_shell\defaults') + ';app\pet_shell\defaults'),
     '--add-data', ((Join-Path $repo 'app\pet_shell\bundled_skins') + ';app\pet_shell\bundled_skins'),
@@ -121,6 +125,9 @@ foreach ($pat in $excludeExts) {
     Get-ChildItem -Path $distDir -Recurse -File -Filter $pat -ErrorAction SilentlyContinue |
         ForEach-Object { Step "剥离禁运文件 $($_.FullName)"; Remove-Item -LiteralPath $_.FullName -Force }
 }
+Get-ChildItem -Path $distDir -Recurse -Directory -Filter '生成' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Parent.Name -eq 'legacy_v29' } |
+    ForEach-Object { Step "剥离临时生成目录 $($_.FullName)"; Remove-Item -LiteralPath $_.FullName -Recurse -Force }
 
 # ---------- 4. 生成根目录 SHA256SUMS.txt + 拷贝可双击试运行目录 + 压缩 ----------
 $sumsInDist = Join-Path $distDir 'SHA256SUMS.txt'
@@ -153,7 +160,7 @@ Remove-Item -LiteralPath $distRoot -Recurse -Force -ErrorAction SilentlyContinue
 $verifier = Join-Path $repo 'scripts\verify_release.py'
 if (Test-Path $verifier) {
     Step '运行发布自验'
-    & $PythonExe $verifier $zip
+    & $PythonExe $verifier $zip --require-assets
     if ($LASTEXITCODE -ne 0) { Fail '发布自验未通过' }
 } else {
     Write-Host "[build] 未找到 verify_release.py，跳过自验" -ForegroundColor Yellow

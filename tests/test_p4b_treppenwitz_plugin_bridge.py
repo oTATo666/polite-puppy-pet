@@ -673,3 +673,375 @@ def test_40_agent_runtime_calls_with_safety_gate(tmp_path, monkeypatch):
     bad = rt.call("tw_approve_action", {"rule_id": "abc", "action": "approve"})
     assert bad["ok"] is False and "参数不对" in bad["message"]
     assert len(calls) == 3
+
+
+# ================================================================ 专项修复回归（P0 / P1 / P2）
+
+
+def test_50_puppy_agent_boot_non_repo_cwd_loads_treppenwitz(tmp_path, monkeypatch):
+    """P0-1：非 repo/ 工作目录下引导 puppy_agent_boot 不依赖 CWD，且可加载全部 6 个 tw 工具。"""
+    import importlib.util
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+
+    boot_file = REPO_ROOT / "legacy_v29" / "puppy_agent_boot.py"
+    spec = importlib.util.spec_from_file_location("_test_puppy_agent_boot", str(boot_file))
+    assert spec is not None and spec.loader is not None
+    boot_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(boot_mod)
+
+    pkg = boot_mod._pkg_dir()
+    assert pkg.resolve() == (REPO_ROOT / "puppy_agent").resolve()
+    info = boot_mod.boot()
+    assert info["ok"] is True, info
+    dirs = boot_mod.plugin_dirs()
+    assert dirs and dirs[0].resolve() == (REPO_ROOT / "puppy_agent" / "plugins").resolve()
+
+    rt = AgentRuntime(dirs[0], tmp_path / "agent_data")
+    res = rt.load_plugin(dirs[0] / "treppenwitz.py")
+    assert res["ok"] is True and res["plugin"] == "treppenwitz"
+    assert {s.name for s in rt.registry.list()} == TOOL_NAMES
+
+
+def test_51_gui_runtime_open_panel_treppenwitz_drawer_mode(tmp_path):
+    """P0-2：_legacy_mode=True 时 open_panel('treppenwitz') 走副驾抽屉入口，托盘与抽屉标题同步覆盖。"""
+    from app.pet_shell.runtime import GuiRuntime
+
+    class _FakeWin:
+        def __init__(self):
+            self.shown = False
+            self.restored = False
+            self.js_calls: list[str] = []
+
+        def show(self):
+            self.shown = True
+
+        def restore(self):
+            self.restored = True
+
+        def evaluate_js(self, code: str):
+            self.js_calls.append(code)
+
+    rt = GuiRuntime(tmp_path / "ud")
+    win = _FakeWin()
+    rt._panel_win = win
+    rt._legacy_mode = True
+
+    rt.open_panel("treppenwitz")
+    assert win.shown is True and win.restored is True
+    assert win.js_calls == ['window.__ppnOpenDrawer && window.__ppnOpenDrawer("treppenwitz")']
+
+    drawer_js = (UI_DIR / "next_drawer.js").read_text(encoding="utf-8")
+    assert "账本" in drawer_js and "pendingTab" in drawer_js
+    runtime_src = (REPO_ROOT / "app" / "pet_shell" / "runtime.py").read_text(encoding="utf-8")
+    assert 'open_panel("treppenwitz")' in runtime_src
+
+
+def test_52_resolve_tw_env_precedence_config_sibling_and_src_pythonpath(tmp_path, monkeypatch):
+    """P1-5：env > config.json > sibling/default 优先级，以及非 editable 解释器自动补 src PYTHONPATH。"""
+    env_root = tmp_path / "env_tw"
+    cfg_root = tmp_path / "cfg_tw"
+    sib_root = tmp_path / "sib_tw"
+    for d in (env_root, cfg_root, sib_root):
+        d.mkdir()
+    # 1) env 压过 config.json
+    monkeypatch.setenv("TREPPENWITZ_PYTHON", sys.executable)
+    monkeypatch.setenv("TREPPENWITZ_ROOT", str(env_root))
+    loc = twmod.resolve_tw_env({"python": str(tmp_path / "other.exe"), "root": str(cfg_root)})
+    assert loc["ok"] is True and loc["root"] == str(env_root) and loc["source"] == "env"
+
+    # 2) 无 env 时走 config.json，且自动推断 <root>/.venv/Scripts/python.exe
+    monkeypatch.delenv("TREPPENWITZ_PYTHON", raising=False)
+    monkeypatch.delenv("TREPPENWITZ_ROOT", raising=False)
+    fake_venv_py = cfg_root / ".venv" / "Scripts" / "python.exe"
+    fake_venv_py.parent.mkdir(parents=True)
+    fake_venv_py.write_bytes(b"")
+    loc_cfg = twmod.resolve_tw_env({"root": str(cfg_root)})
+    assert loc_cfg["ok"] is True and loc_cfg["python"] == str(fake_venv_py) and loc_cfg["source"] == "config"
+
+    # 3) config.json timeout_s 生效
+    rec = _Recorder(stdout='{"ok": true}')
+    monkeypatch.setattr(twmod.subprocess, "run", rec)
+    assert twmod.tw_status(cfg={"python": sys.executable, "root": str(cfg_root), "timeout_s": 2.5})["ok"] is True
+    assert rec.calls[-1][1]["timeout"] == 2.5
+
+    # 4) 无 env 且无 config 时走 sibling 探测
+    sib_venv_py = sib_root / ".venv" / "Scripts" / "python.exe"
+    sib_venv_py.parent.mkdir(parents=True)
+    sib_venv_py.write_bytes(b"")
+    monkeypatch.setattr(twmod, "_discover_sibling_root", lambda: str(sib_root))
+    loc_sib = twmod.resolve_tw_env({})
+    assert loc_sib["ok"] is True and loc_sib["root"] == str(sib_root) and loc_sib["source"] == "sibling"
+
+    # 5) 均不可用时优雅降级并提示 config.json 与环境变量
+    monkeypatch.setattr(twmod, "_discover_sibling_root", lambda: "")
+    monkeypatch.setattr(twmod, "DEFAULT_TW_PYTHON", str(tmp_path / "missing" / "python.exe"))
+    monkeypatch.setattr(twmod, "DEFAULT_TW_ROOT", str(tmp_path / "missing"))
+    bad = twmod.resolve_tw_env({})
+    assert bad["ok"] is False and "config.json" in bad["error"] and "TREPPENWITZ_PYTHON" in bad["error"]
+
+
+def test_53_src_layout_pythonpath_fallback_real_subprocess_and_bridge_cfg(tmp_path, monkeypatch):
+    """P1-5 实跑：包位于 <root>/src/tw（非 editable 解释器）且宿主 PYTHONPATH 被污染时仍可成功执行。"""
+    from app.core.config import default_config, save_config
+    from app.pet_shell.bridge import PetBridge
+
+    src_root = tmp_path / "src_tw_root"
+    pkg_dir = src_root / "src" / "tw"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "__main__.py").write_text(
+        'import json, os, sys\n'
+        'sys.stdout.write(json.dumps({"ok": True, "shadow_ready": 0, "pythonpath": os.environ.get("PYTHONPATH", "")}))\n',
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("TREPPENWITZ_PYTHON", raising=False)
+    monkeypatch.delenv("TREPPENWITZ_ROOT", raising=False)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "poisoned_host_site"))
+    monkeypatch.setenv("TW_HOME", str(tmp_path / "isolated_twhome"))
+
+    ud = tmp_path / "ud"
+    cfg = default_config()
+    cfg["treppenwitz"] = {"python": sys.executable, "root": str(src_root), "timeout_s": 5.0}
+    save_config(ud / "config.json", cfg)
+
+    bridge = PetBridge(ud)
+    res = bridge.tw_status()
+    assert res["ok"] is True
+    assert res["pythonpath"] == str(src_root / "src")
+
+
+def test_54_bridge_server_action_precedence_and_defensive_bubbles(tmp_path, monkeypatch):
+    """P1-4 & P2-4：服务端 action 严格优先于入参；异常 shadow_ready 与无 ID undo 安全降级。"""
+    from app.pet_shell.bridge import PetBridge
+
+    live = _live_tw_module(monkeypatch, tmp_path)
+    bubbles: list[str] = []
+    bridge = PetBridge(tmp_path / "ud", on_pet_bubble=bubbles.append)
+    calls: list = []
+
+    # 服务端明确返回 rejected，即使入参写的是 " approve " 也必须弹「已拒绝」
+    monkeypatch.setattr(live, "run_tw", _fake_run_tw(calls, {
+        "approve": {"ok": True, "action": "rejected", "rule_id": 8},
+    }))
+    assert bridge.tw_approve_action(8, " approve ")["ok"] is True
+    assert bubbles[-1] == "已拒绝规则 #8"
+
+    # 服务端返回非数字 shadow_ready 时不抛异常
+    monkeypatch.setattr(live, "run_tw", _fake_run_tw(calls, {
+        "status": {"ok": True, "shadow_ready": "not-a-number"},
+    }))
+    assert bridge.tw_status()["ok"] is True
+
+    # tw_undo(None) 且返回值缺少 undone_event_id 时绝不拼出 "#None"
+    monkeypatch.setattr(live, "run_tw", _fake_run_tw(calls, {
+        "undo": {"ok": True},
+    }))
+    assert bridge.tw_undo(None)["ok"] is True
+    assert bubbles[-1] == "已撤销最近一次备份"
+    assert "None" not in bubbles[-1]
+
+
+def test_55_treppenwitz_tab_js_syntax_button_reset_and_local_time():
+    """P1-1 / P1-2 / P1-3 / P2-1 / P2-2 / P2-3：静态守卫 + Node 语法与真实行为验证。"""
+    js_path = UI_DIR / "treppenwitz_tab.js"
+    drawer_path = UI_DIR / "next_drawer.js"
+    panel_text = (UI_DIR / "panel.html").read_text(encoding="utf-8")
+    js_text = js_path.read_text(encoding="utf-8")
+
+    # 静态布局与安全守卫
+    assert "textarea::placeholder" in panel_text
+    assert 'overflow-x:auto' in panel_text
+    assert "function restoreBtn(" in js_text
+    assert "function formatLocalTime(" in js_text
+    assert "function extractRuleLevel(" in js_text
+    assert '1 1 280px' in js_text
+    assert 'whiteSpace = "normal"' in js_text
+
+    # Node.js 语法校验与最小模拟 DOM 行为测试
+    node_probe = subprocess.run(["node", "--version"], capture_output=True, text=True, check=False)
+    if node_probe.returncode != 0:
+        pytest.skip("本机未安装 node，跳过 JS 运行时验证")
+
+    for script_path in (js_path, drawer_path):
+        chk = subprocess.run(["node", "--check", str(script_path)], capture_output=True, text=True, check=False)
+        assert chk.returncode == 0, chk.stderr
+
+    harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+
+class El {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.className = '';
+    this.textContent = '';
+    this.title = '';
+    this.style = {};
+    this.dataset = {};
+    this.children = [];
+    this.listeners = {};
+    this.disabled = false;
+    this.isConnected = true;
+    this.value = '';
+  }
+  appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+  replaceChildren(...cs) { this.children = []; cs.forEach(c => this.appendChild(c)); }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel === 'button[data-rid]' && cur.tagName === 'BUTTON' && cur.dataset.rid !== undefined) return cur;
+      if (sel === 'button[data-eid]' && cur.tagName === 'BUTTON' && cur.dataset.eid !== undefined) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+}
+
+const byId = {};
+[
+  'tw-avail-badge', 'tw-ready-badge', 'tw-stats', 'tw-error',
+  'tw-input', 'tw-input-feedback', 'btn-tw-log', 'btn-tw-spark',
+  'btn-tw-refresh', 'tw-approve-count', 'tw-approve-list', 'tw-events-table',
+].forEach(id => { byId[id] = new El('div'); });
+
+const fakeApi = {
+  async tw_status() {
+    return {
+      ok: true,
+      shadow_ready: 0,
+      shadow_total: 1,
+      rules_by_status: { shadow: 1 },
+      pending_new: 0,
+      ferment: { raw_new: 0, seeds_fermenting: 0, seeds_compost: 0 },
+      allowed_roots: ['C:\\Users\\<USER>', 'D:\\puppy'],
+      config_warning: 'long warning text that must wrap cleanly',
+      recent_events: [{ id: 42, ts: '2026-12-09T04:44:57+00:00', rule_id: 7, kind: 'fired', undoable: true }],
+    };
+  },
+  async tw_approve_list() {
+    return {
+      ok: true,
+      rules: [{
+        id: 7,
+        version: 1,
+        parent_id: null,
+        source: 'manual',
+        human_summary: '── 規則 #7（來源：manual，版本 v1，模式：silent）──\n觸發：測試',
+        shadow_stats: { ready: false, hits: 0, distinct_days: 0 },
+      }],
+    };
+  },
+  async tw_approve_action() { throw new Error('network boom'); },
+  async tw_undo() { return { ok: false, error: 'undo failed' }; },
+};
+
+const ctx = {
+  window: { pywebview: { api: fakeApi } },
+  document: {
+    readyState: 'complete',
+    createElement: (tag) => new El(tag),
+    getElementById: (id) => byId[id] || null,
+    addEventListener: () => {},
+  },
+  setTimeout,
+  clearTimeout,
+  console,
+  Date,
+  Promise,
+  Number,
+  String,
+  Boolean,
+  Array,
+  Object,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(code, ctx);
+
+(async () => {
+  await ctx.window.__ppnLoadTreppenwitzTab();
+
+  // 1. 验证本地时区渲染（与 Node new Date 一致，且不是直接丢掉 +00:00 的 UTC 截断）
+  const evRow = byId['tw-events-table'].children[0];
+  const renderedTs = evRow.children[1].textContent;
+  const d = new Date('2026-12-09T04:44:57+00:00');
+  const pad = n => String(n).padStart(2, '0');
+  const expectedTs = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  if (renderedTs !== expectedTs) {
+    throw new Error(`local time mismatch: got=${renderedTs} expected=${expectedTs}`);
+  }
+
+  // 2. 验证规则卡片展示模式标识（silent）与换行告警块（非 nowrap badge）
+  const card = byId['tw-approve-list'].children[0];
+  const titleRow = card.children[0].children[0];
+  const titleTexts = titleRow.children.map(c => c.textContent).join(' ');
+  if (!titleTexts.includes('silent')) {
+    throw new Error(`missing mode badge in card title: ${titleTexts}`);
+  }
+  const warnNode = byId['tw-stats'].children.find(c => c.textContent.includes('配置告警'));
+  if (!warnNode || warnNode.className.includes('badge') || warnNode.style.whiteSpace !== 'normal') {
+    throw new Error('config_warning must render as wrapping block, not nowrap badge');
+  }
+
+  // 3. 验证撤销按钮二次点击后失败时，恢复 disabled=false 且文字复原为「撤销」
+  const undoBtn = evRow.children[4].children[0];
+  const evClick = byId['tw-events-table'].listeners.click[0];
+  evClick({ target: undoBtn });
+  if (undoBtn.textContent !== '确认撤销？') throw new Error('undo did not arm');
+  evClick({ target: undoBtn });
+  await new Promise(r => setTimeout(r, 30));
+  if (undoBtn.disabled !== false || undoBtn.textContent !== '撤销') {
+    throw new Error(`undo button did not reset: disabled=${undoBtn.disabled} text=${undoBtn.textContent}`);
+  }
+
+  // 4. 验证强制批准按钮 catch 失败后恢复为「强制批准…」
+  const approveBtn = card.children[1].children[0];
+  const appClick = byId['tw-approve-list'].listeners.click[0];
+  appClick({ target: approveBtn });
+  if (approveBtn.textContent !== '确认强制批准？') throw new Error('force approve did not arm');
+  appClick({ target: approveBtn });
+  await new Promise(r => setTimeout(r, 30));
+  if (approveBtn.disabled !== false || approveBtn.textContent !== '强制批准…') {
+    throw new Error(`approve button did not reset: disabled=${approveBtn.disabled} text=${approveBtn.textContent}`);
+  }
+  console.log('JS_BEHAVIOR_OK');
+})().catch(err => { console.error(err); process.exit(1); });
+"""
+    run = subprocess.run(
+        ["node", "-e", harness, str(js_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        check=False,
+    )
+    assert run.returncode == 0 and "JS_BEHAVIOR_OK" in run.stdout, run.stderr or run.stdout
+
+
+def test_56_bridge_load_tw_module_disk_fallback_when_excluded_from_pyz(monkeypatch):
+    """P1-7：模拟冻结态 PYZ 排除 puppy_agent.plugins 后，PetBridge 仍能从磁盘单源加载 treppenwitz.py。"""
+    from app.pet_shell.bridge import PetBridge
+
+    orig_mod = sys.modules.get("puppy_agent.plugins.treppenwitz")
+    monkeypatch.delitem(sys.modules, "puppy_agent.plugins.treppenwitz", raising=False)
+
+    real_import = importlib.import_module
+
+    def _blocked_import(name, package=None):
+        if name == "puppy_agent.plugins.treppenwitz":
+            raise ModuleNotFoundError(name)
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", _blocked_import)
+    try:
+        loaded = PetBridge._load_tw_module()
+        assert Path(loaded.__file__).resolve() == PLUGIN_PATH.resolve()
+        assert callable(getattr(loaded, "tw_status", None))
+    finally:
+        if orig_mod is not None:
+            sys.modules["puppy_agent.plugins.treppenwitz"] = orig_mod

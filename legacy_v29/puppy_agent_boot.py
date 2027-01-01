@@ -35,16 +35,23 @@ _HERE = Path(__file__).resolve().parent
 
 
 def _pkg_dir() -> Path:
-    """找到 puppy_agent 包目录（源码根目录 / exe 解包目录）。"""
-    for cand in (_HERE / "puppy_agent",
-                 Path(sys.executable).resolve().parent / "puppy_agent",
-                 Path(getattr(sys, "_MEIPASS", "")) / "puppy_agent"):
+    """找到 puppy_agent 包目录（exe 解包目录 / 源码根目录）。"""
+    cands: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cands.append(Path(meipass) / "puppy_agent")
+    cands.extend((
+        _HERE / "puppy_agent",
+        _HERE.parent / "puppy_agent",
+        Path(sys.executable).resolve().parent / "puppy_agent",
+    ))
+    for cand in cands:
         try:
             if cand.is_dir():
                 return cand
         except OSError:
             continue
-    return _HERE / "puppy_agent"
+    return _HERE.parent / "puppy_agent"
 
 
 def _make_shims(pkg: Path) -> None:

@@ -2,9 +2,55 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 user_data/
 *.tmp
 *.bak
+*.bak_*
 build/
 dist/
 *.egg-info/
+
+# Secrets / local config
+.env
+.env.*
+secrets.*
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Logs / local state / browsers
+*.log
+.browser_profile/
+.screenshots/
+*.db
+*.sqlite
+
+# Models, voices, media weights
+*.onnx
+*.pth
+*.pt
+*.safetensors
+*.gguf
+*.wav
+*.mp3
+*.flac
+*.ogg
+
+# AI-generated local outputs & user data
+legacy_v29/生成/
+output/
+voices/
+songs/
+models/
+
+# Archives / binaries
+*.zip
+*.7z
+*.tar.gz
+*.exe
+*.dll
+*.so
+*.pyd

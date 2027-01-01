@@ -76,10 +76,19 @@ _URL_RE = re.compile(r"https?://\S+|www\.\S+", re.I)
 _F5_SYNTH_TIMEOUT_S = 90.0
 _F5_HEALTH_TIMEOUT_S = 0.8
 _F5_HEALTH_TTL_S = 1.5
+_ORIG_URLOPEN = urllib.request.urlopen
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 LOCAL_VOICE_UNAVAILABLE_MESSAGE = (
     "本地小狗语音服务未启动，请点击「一键重启本地语音服务」；"
     "诊断日志见 user_data/logs/f5_server.log"
 )
+
+
+def _open_local_http(req: urllib.request.Request, timeout: float):
+    """本机回环直连（绕开系统代理/VPN），同时兼容单元测试对 urlopen 的 monkeypatch。"""
+    if urllib.request.urlopen is _ORIG_URLOPEN:
+        return _LOOPBACK_OPENER.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 def normalize_phrase(text: Any) -> str:
@@ -1046,7 +1055,7 @@ class VoicePlayer:
         ok = False
         try:
             req = urllib.request.Request(base + "/health", method="GET")
-            with urllib.request.urlopen(req, timeout=_F5_HEALTH_TIMEOUT_S) as resp:
+            with _open_local_http(req, timeout=_F5_HEALTH_TIMEOUT_S) as resp:
                 data = json.loads(resp.read().decode("utf-8") or "{}")
             ok = bool(data.get("ready"))
         except (OSError, ValueError, urllib.error.URLError):
@@ -1078,7 +1087,7 @@ class VoicePlayer:
         if key:
             req.add_header("Authorization", f"Bearer {key}")
         try:
-            with urllib.request.urlopen(req, timeout=_F5_SYNTH_TIMEOUT_S) as resp:
+            with _open_local_http(req, timeout=_F5_SYNTH_TIMEOUT_S) as resp:
                 raw = resp.read()
             if len(raw) >= 44 and raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
                 with self._lock:

@@ -49,6 +49,7 @@ from app.pet_shell.win32_hotkey import (
     enumerate_monitors,
     get_pywebview_hwnd,
     get_window_dpi,
+    get_window_physical_size,
     logical_to_physical_px,
     pick_monitor_info,
     probe_win32_hotkey,
@@ -60,6 +61,17 @@ UI_DIR = resources.resource_path(Path("app") / "pet_shell" / "ui")
 PET_MIN_SIZE = (120, 120)
 DEFAULT_PET_SIZE = (PET_SIZE_PRESETS[DEFAULT_PET_SIZE_PRESET], PET_SIZE_PRESETS[DEFAULT_PET_SIZE_PRESET])
 DEFAULT_PANEL_SIZE = (1020, 720)
+
+# 宠窗与任务栏的最小安全边距（逻辑像素）：绝不允许贴死在右下角「显示桌面」按钮正上方
+PET_SAFE_MARGIN = 36
+# 与 pet.html 的 #stage padding 百分比严格同源：蒙版边距按「窗口真实宽度 × 比例」换算，
+# 彻底摆脱 CSS 像素与物理像素换算假设，任何 DPI 下轮廓都与立绘像素级对齐。
+PET_STAGE_PAD_RATIO = 6.0 / 220.0
+# 轮廓外扩量：需覆盖 pet.html 的 drop-shadow（2px 偏移 + 4px 模糊 = 6 CSS px），
+# 任何档位下都取到 MaxFilter 上限 12 物理像素，保证投影绝不被轮廓硬裁。
+PET_SHADOW_PAD_RATIO = 12.0 / 220.0
+# moved 事件在拖拽期间每帧触发，落盘合并窗口（秒）
+PET_GEOM_SAVE_DEBOUNCE_S = 0.35
 
 # 同源 Next HTTP JSON API 白名单（供抽屉 iframe 中的 panel.html 调用，绝不暴露任意属性）
 ALLOWED_BRIDGE_METHODS: frozenset[str] = frozenset({
@@ -474,6 +486,20 @@ def _restore_rect(cfg: dict[str, Any], role: str, default: geo.Rect, monitors: l
     return geo.keep_visible(default, monitors)
 
 
+def _pet_quiet_policy(hwnd: int) -> tuple[bool, str]:
+    """窗口 A 的节能暂停策略。
+
+    `SHQueryUserNotificationState` 的 QUNS_BUSY 只要前台是「最大化窗口」就会命中，
+    把它当成全屏视频会让 pet.html 调 setPaused(true) 把动图冻成单帧 PNG、连气泡与弹跳
+    反馈一起停掉——这正是「小狗不动了」的真凶。故 fullscreen_busy 一律不暂停；
+    锁屏/屏保、窗口隐藏/最小化、独占 D3D 全屏与演示模式仍按原契约暂停。
+    """
+    quiet, reason = is_system_quiet_or_locked(hwnd)
+    if quiet and reason == "fullscreen_busy":
+        return False, "active"
+    return quiet, reason
+
+
 class GuiRuntime:
     """统筹双窗（A 透明桌宠 + B v2.9 完整母体与 Next 副驾抽屉）、托盘、热键与优雅退出。"""
 
@@ -493,8 +519,8 @@ class GuiRuntime:
         preset = str(self.cfg.get("pet_window", {}).get("size_preset") or DEFAULT_PET_SIZE_PRESET)
         pet_px = PET_SIZE_PRESETS.get(preset, PET_SIZE_PRESETS[DEFAULT_PET_SIZE_PRESET])
         pet_default = geo.Rect(
-            primary.right - pet_px - 36,
-            primary.bottom - pet_px - 36,
+            primary.right - pet_px - PET_SAFE_MARGIN,
+            primary.bottom - pet_px - PET_SAFE_MARGIN,
             pet_px,
             pet_px,
         )
@@ -511,6 +537,7 @@ class GuiRuntime:
             pet_default,
             self.monitor_infos,
             force_size=(pet_px, pet_px),
+            margin=PET_SAFE_MARGIN,
         )
         self.panel_rect, self._panel_monitor_id = restore_rect_with_monitor(
             win_sec.get("panel"),
@@ -556,6 +583,11 @@ class GuiRuntime:
         self._exiting = False
         self._shutdown_lock = threading.Lock()
         self._asset_base_url = ""
+        # 宠窗几何落盘合并器：moved 事件每帧触发，必须单线程去抖，绝不在拖拽时刷爆 UI 线程
+        self._geom_lock = threading.Lock()
+        self._geom_pending: tuple[int, int, int] | None = None
+        self._geom_flushing: bool = False
+        self._geom_last_key: tuple[int, int, int] | None = None
 
     # ---------- 窗口动作 ----------
     def open_panel(self, tab: str | None = None) -> None:
@@ -567,7 +599,7 @@ class GuiRuntime:
             win.restore()
             self._panel_visible = True
             if self._legacy_mode:
-                if tab in ("today", "verify", "archaeology", "commitments", "appearance", "promise"):
+                if tab in ("today", "verify", "archaeology", "commitments", "appearance", "promise", "treppenwitz"):
                     safe_tab = json.dumps(str(tab))
                     win.evaluate_js(f"window.__ppnOpenDrawer && window.__ppnOpenDrawer({safe_tab})")
                 elif tab == "chat":
@@ -646,16 +678,20 @@ class GuiRuntime:
             loop.set_mask(None)
             return
         hwnd = loop.controller.hwnd
-        dpi = get_window_dpi(hwnd) if hwnd else 96
-        scale = max(1.0, dpi / 96.0)
-        phys_w = logical_to_physical_px(self.pet_rect.w, dpi)
-        phys_h = logical_to_physical_px(self.pet_rect.h, dpi)
+        # 必须读窗口真实物理外框：pywebview 先按「含边框 Size」建窗再切 frameless，
+        # WinForms 会把外框收缩成原客户区尺寸；若用「逻辑尺寸 × DPI」推算，轮廓会整体错位，
+        # 直接导致立绘右下被裁出白色锯齿、并把本体区域误判成透明穿透区。
+        phys_w, phys_h = get_window_physical_size(hwnd)
+        if phys_w <= 0 or phys_h <= 0:
+            dpi = get_window_dpi(hwnd) if hwnd else 96
+            phys_w = logical_to_physical_px(self.pet_rect.w, dpi)
+            phys_h = logical_to_physical_px(self.pet_rect.h, dpi)
         mask = AlphaUnionMask.from_file(
             frame,
             phys_w,
             phys_h,
-            padding_px=int(round(6 * scale)),
-            shadow_pad_px=int(round(6 * scale)),
+            padding_px=int(round(PET_STAGE_PAD_RATIO * phys_w)),
+            shadow_pad_px=int(round(PET_SHADOW_PAD_RATIO * phys_w)),
         )
         loop.set_mask(mask)
 
@@ -668,7 +704,7 @@ class GuiRuntime:
         controller = Win32RegionController(hwnd)
         loop = PetInteractionLoop(
             controller,
-            quiet_fn=lambda: is_system_quiet_or_locked(hwnd),
+            quiet_fn=lambda: _pet_quiet_policy(hwnd),
             visible_fn=lambda: bool(self._pet_visible),
             on_pause_change=self._on_pet_pause_change,
         )
@@ -728,6 +764,35 @@ class GuiRuntime:
             self._refresh_pet_hit_mask()
         except Exception as exc:  # noqa: BLE001
             self.logger.warning("_apply_pet_client_size 失败：%s", type(exc).__name__)
+
+    def _force_pet_client_size(self) -> None:
+        """loaded 后把宠窗对齐到档位尺寸（仅走 pywebview 原生 resize，绝不裸调 SetWindowPos）。
+
+        pywebview 在 on_handle_created 里按「含边框 Size」建窗，随后才把 FormBorderStyle 切成
+        None（frameless），WinForms 会把外框收缩成原客户区尺寸，窗口因此比档位小一圈
+        （实测 150% DPI 下 180 档位只有 248x214 而非 270x270），立绘右下被窗口边界硬裁成白色锯齿。
+        """
+        win = self._pet_win
+        if win is None or self._exiting:
+            return
+        try:
+            hwnd = get_pywebview_hwnd(win)
+            phys_w, phys_h = get_window_physical_size(hwnd)
+            dpi = get_window_dpi(hwnd) if hwnd else 96
+            want_w = logical_to_physical_px(self.pet_rect.w, dpi)
+            want_h = logical_to_physical_px(self.pet_rect.h, dpi)
+            if (phys_w, phys_h) == (want_w, want_h):
+                return
+            win.resize(self.pet_rect.w, self.pet_rect.h)
+            self.logger.info(
+                "[pet] 宠窗尺寸已对齐档位：实测 %dx%d 物理 -> 目标 %dx%d 物理",
+                phys_w,
+                phys_h,
+                want_w,
+                want_h,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("_force_pet_client_size 失败：%s", type(exc).__name__)
 
     def resize_pet(self, size_px: int) -> None:
         """即时调整窗口 A 尺寸（小 180 / 中 220 / 大 280），精确落位且保持透明无白底。"""
@@ -877,6 +942,46 @@ class GuiRuntime:
             self.logger.warning("注入 Next 副驾抽屉脚本失败：%s", type(exc).__name__)
 
     # ---------- 托盘与优雅退出 ----------
+    def _flush_pet_geom(self) -> None:
+        """单线程去抖落盘宠窗位置：合并拖拽期间每帧触发的 moved 事件，只写最后一次坐标。"""
+        while not self._exiting:
+            time.sleep(PET_GEOM_SAVE_DEBOUNCE_S)
+            with self._geom_lock:
+                pending = self._geom_pending
+                self._geom_pending = None
+                if pending is None:
+                    self._geom_flushing = False
+                    return
+            if self.bridge is None:
+                continue
+            x, y, px = pending
+            try:
+                self.monitor_infos = enumerate_monitor_infos()
+                self.monitors = [m.rect for m in self.monitor_infos]
+                safe = clamp_into_workarea(
+                    geo.Rect(x, y, px, px), self.monitors, margin=PET_SAFE_MARGIN
+                )
+                mon = pick_monitor_info(safe, self.monitor_infos)
+                self._pet_monitor_id = mon.device_id if mon else ""
+                self.pet_rect = safe
+                self.bridge.save_window_rect(
+                    "pet", safe.x, safe.y, px, px, monitor_id=self._pet_monitor_id
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.logger.warning("保存宠窗位置失败：%s", type(exc).__name__)
+
+    def _after_start_async(self) -> None:
+        """启动后后台初始化：托盘、热键、诺言只读轮询与 :7205 只读状态服务，零 UI 线程阻塞。"""
+        try:
+            self._start_tray()
+            if self.shell.hotkey.hotkey:
+                self._hotkey_listener.start(self.shell.hotkey.hotkey, self.toggle_panel)
+            if self.bridge is not None:
+                self.bridge.start_promise_poller()
+                self.bridge.start_status_server()
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("启动后后台初始化失败：%s", type(exc).__name__)
+
     def _start_tray(self) -> None:
         if not self.shell.gui.tray:
             return
@@ -891,6 +996,7 @@ class GuiRuntime:
         menu = pystray.Menu(
             pystray.MenuItem("打开伴随窗（完整工作台）", lambda _i, _m: self.open_panel("chat"), default=True),
             pystray.MenuItem("打开 Next 副驾（日报/验包/双皮）", lambda _i, _m: self.open_panel("today")),
+            pystray.MenuItem("打开台阶账本（Treppenwitz）", lambda _i, _m: self.open_panel("treppenwitz")),
             pystray.MenuItem("显示/隐藏桌宠", lambda _i, _m: self.toggle_pet()),
             pystray.MenuItem("重置所有窗口到主屏中心", lambda _i, _m: self.reset_windows()),
             pystray.Menu.SEPARATOR,
@@ -1135,24 +1241,27 @@ class GuiRuntime:
                 pass
 
         def _save_pet_geom(*_args: Any) -> None:
+            # moved 事件在拖拽期间每帧触发（easy_drag 每个 mousemove 都 SetWindowPos），
+            # 这里只记最新坐标并唤醒单个后台落盘线程，绝不能每帧枚举显示器 + 读写 config.json。
             if self._exiting or self._pet_win is None or self.bridge is None:
                 return
             try:
-                self.monitor_infos = enumerate_monitor_infos()
-                self.monitors = [m.rect for m in self.monitor_infos]
-                px = self.pet_rect.w
-                safe = clamp_into_workarea(geo.Rect(int(self._pet_win.x), int(self._pet_win.y), px, px), self.monitors)
-                mon = pick_monitor_info(safe, self.monitor_infos)
-                self._pet_monitor_id = mon.device_id if mon else ""
-                self.pet_rect = safe
-                self.bridge.save_window_rect(
-                    "pet", safe.x, safe.y, px, px, monitor_id=self._pet_monitor_id
-                )
+                key = (int(self._pet_win.x), int(self._pet_win.y), int(self.pet_rect.w))
             except Exception:  # noqa: BLE001
-                pass
+                return
+            if key == self._geom_last_key:
+                return
+            self._geom_last_key = key
+            with self._geom_lock:
+                self._geom_pending = key
+                if self._geom_flushing:
+                    return
+                self._geom_flushing = True
+            threading.Thread(target=self._flush_pet_geom, name="ppn-pet-geom", daemon=True).start()
 
         def _on_pet_loaded() -> None:
             self._wire_drag_drop(self._pet_win)
+            self._force_pet_client_size()
             self._start_pet_interaction()
 
         self._panel_win.events.closing += _on_panel_closing
@@ -1165,13 +1274,10 @@ class GuiRuntime:
         self._pet_win.events.closed += self.shutdown
 
         def _after_start() -> None:
+            # UI 线程只做必须同线程的窗口 B 图标绑定；托盘/热键/诺言轮询/:7205 状态服务
+            # 一律甩到后台线程，严禁在窗口 A 的消息循环里同步等数据库、端口绑定或网络。
             self._apply_panel_window_icon()
-            self._start_tray()
-            if self.shell.hotkey.hotkey:
-                self._hotkey_listener.start(self.shell.hotkey.hotkey, self.toggle_panel)
-            if self.bridge is not None:
-                self.bridge.start_promise_poller()
-                self.bridge.start_status_server()
+            threading.Thread(target=self._after_start_async, name="ppn-after-start", daemon=True).start()
 
         try:
             webview.start(_after_start, **self.webview_start_kwargs())

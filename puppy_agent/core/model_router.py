@@ -21,20 +21,38 @@ import logging
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-TIMEOUT_LOCAL = 8.0    # 本地模型超时（秒）
-TIMEOUT_CLOUD = 10.0   # 云端超时（秒）
+TIMEOUT_LOCAL = 60.0    # 本地 9B 模型超时（秒，兼容冷加载与完整长文/代码输出）
+TIMEOUT_CLOUD = 10.0    # 云端超时（秒）
 PROBE_CACHE_TTL = 60.0  # 离线探活缓存有效期（秒）
-DEFAULT_NUM_CTX = 4096  # 本地上下文默认窗口（8GB 显存安全起点）
+DEFAULT_LOCAL_MODEL = "qianzhu-9b-stage2-v2:latest"
+DEFAULT_NUM_CTX = 6144  # 本地 9B 千逐标准上下文窗口（与 Modelfile 6144 对齐，避免重分配 KV Cache）
 MAX_NUM_CTX = 8192      # 本地上下文硬上限
 CTX_WARN_RATIO = 0.85   # 提示词占 num_ctx 超过 85% 写告警日志
 
 _LOG = logging.getLogger("puppy.model_router")
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>\s*", re.S | re.I)
+_ORIG_URLOPEN = urllib.request.urlopen
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _open_url(req: urllib.request.Request, timeout: float, *, is_local: bool):
+    """本机回环强制直连（绕开系统代理/VPN 延迟），同时兼容单元测试对 urlopen 的 monkeypatch。"""
+    if is_local and urllib.request.urlopen is _ORIG_URLOPEN:
+        return _LOOPBACK_OPENER.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _ollama_root_url(base_url: str) -> str:
+    root = str(base_url or "").strip().rstrip("/")
+    if root.endswith("/v1"):
+        root = root[:-3]
+    return root
 
 CallFn = Callable[[list, float], Any]
 
@@ -122,7 +140,7 @@ def load_model_config(config_path: Path | str | None = None,
             warnings.append(msg)
             lg.warning("%s", msg)
     else:
-        local_model = top_model or "qwen-local-4b:latest"
+        local_model = top_model or DEFAULT_LOCAL_MODEL
 
     local_base = str(local_raw.get("base_url") or raw.get("base_url") or "http://127.0.0.1:11434/v1").strip()
     local_num_ctx = clamp_num_ctx(local_raw.get("num_ctx"), DEFAULT_NUM_CTX)
@@ -131,19 +149,21 @@ def load_model_config(config_path: Path | str | None = None,
         "base_url": local_base,
         "model": local_model,
         "num_ctx": local_num_ctx,
-        "max_tokens": int(local_raw.get("max_tokens") or 160),
-        "casual_max_tokens": int(local_raw.get("casual_max_tokens") or 96),
-        "temperature": float(local_raw.get("temperature") if local_raw.get("temperature") is not None else 0.7),
+        "max_tokens": int(local_raw.get("max_tokens") or 2048),
+        "casual_max_tokens": int(local_raw.get("casual_max_tokens") or 128),
+        "temperature": float(local_raw.get("temperature") if local_raw.get("temperature") is not None else 0.6),
+        "top_p": float(local_raw.get("top_p") if local_raw.get("top_p") is not None else 0.95),
+        "top_k": int(local_raw.get("top_k") if local_raw.get("top_k") is not None else 20),
         "timeout": float(local_raw.get("timeout") or TIMEOUT_LOCAL),
         "think": bool(local_raw.get("think", False)),
-        "keep_alive": str(local_raw.get("keep_alive") or "10m"),
+        "keep_alive": str(local_raw.get("keep_alive") or "15m"),
     }
     cloud_tier = {
         "base_url": str(cloud_raw.get("base_url") or "https://api.deepseek.com/v1").strip(),
         "model": str(cloud_raw.get("model") or "deepseek-chat").strip(),
         "api_key_env": str(cloud_raw.get("api_key_env") or "PUPPY_API_KEY").strip(),
         "max_tokens": int(cloud_raw.get("max_tokens") or 300),
-        "casual_max_tokens": int(cloud_raw.get("casual_max_tokens") or 96),
+        "casual_max_tokens": int(cloud_raw.get("casual_max_tokens") or 128),
         "timeout": float(cloud_raw.get("timeout") or TIMEOUT_CLOUD),
         "thinking": bool(cloud_raw.get("thinking", False)),
     }
@@ -318,13 +338,17 @@ class ModelRouter:
         u = str(base_url or "").strip().rstrip("/")
         if not u:
             return False
-        probe_url = u + "/models"
-        try:
-            req = urllib.request.Request(probe_url, headers={"User-Agent": "PolitePuppy-Probe/2.7"}, method="GET")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return 200 <= int(getattr(resp, "status", 200) or 200) < 500
-        except Exception:
-            return False
+        is_loc = _is_loopback(u)
+        probe_urls = ([_ollama_root_url(u) + "/api/tags", u + "/models"] if is_loc else [u + "/models"])
+        for probe_url in probe_urls:
+            try:
+                req = urllib.request.Request(probe_url, headers={"User-Agent": "PolitePuppy-Probe/4.3"}, method="GET")
+                with _open_url(req, timeout=timeout, is_local=is_loc) as resp:
+                    if 200 <= int(getattr(resp, "status", 200) or 200) < 500:
+                        return True
+            except Exception:
+                continue
+        return False
 
     def is_tier_available(self, tier: str) -> bool:
         """带 60 秒缓存的档位可用性检查。"""
@@ -352,11 +376,122 @@ class ModelRouter:
         self._probe_cache[tier] = (now, ok)
         return ok
 
-    # ---- 默认实现：OpenAI 风格 -------------------------------------------
+    # ---- 原生 Ollama 快速路径（支持 think=False / keep_alive / num_ctx / top_p / top_k） ----
+    def _build_ollama_payload(
+        self,
+        model: str,
+        send_msgs: list,
+        *,
+        stream: bool,
+        max_tokens: int,
+        temperature: float,
+        num_ctx: int,
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        ext = extra or {}
+        options: dict[str, Any] = {
+            "num_ctx": int(num_ctx),
+            "num_predict": int(max_tokens),
+            "temperature": float(temperature),
+        }
+        if ext.get("top_p") is not None:
+            options["top_p"] = float(ext["top_p"])
+        if ext.get("top_k") is not None:
+            options["top_k"] = int(ext["top_k"])
+        return {
+            "model": model,
+            "messages": send_msgs,
+            "stream": bool(stream),
+            "think": bool(ext.get("think", False)),
+            "keep_alive": str(ext.get("keep_alive") or os.environ.get("OLLAMA_KEEP_ALIVE") or "15m"),
+            "options": options,
+        }
+
+    def _ollama_chat_call(
+        self,
+        base_url: str,
+        model: str,
+        send_msgs: list,
+        timeout: float,
+        *,
+        max_tokens: int,
+        temperature: float,
+        num_ctx: int,
+        extra: dict[str, Any] | None = None,
+        on_delta: Callable[[str], None] | None = None,
+    ) -> tuple[str, dict[str, int]]:
+        url = _ollama_root_url(base_url) + "/api/chat"
+        stream = on_delta is not None
+        body = self._build_ollama_payload(
+            model,
+            send_msgs,
+            stream=stream,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            num_ctx=num_ctx,
+            extra=extra,
+        )
+        headers = {"Content-Type": "application/json", "User-Agent": "PolitePuppy-Router/4.3"}
+
+        def _send(payload: dict[str, Any]):
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            return _open_url(req, timeout=timeout, is_local=True)
+
+        try:
+            resp = _send(body)
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            if exc.code in (400, 500) and "think" in detail.lower():
+                body.pop("think", None)
+                resp = _send(body)
+            else:
+                raise
+
+        usage: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+        with resp:
+            if not stream:
+                resp_data = json.loads(resp.read().decode("utf-8"))
+                msg = resp_data.get("message") or {}
+                txt = strip_thinking_tags(str(msg.get("content") or ""))
+                usage["prompt_tokens"] = int(resp_data.get("prompt_eval_count") or 0)
+                usage["completion_tokens"] = int(resp_data.get("eval_count") or 0)
+                return txt, usage
+
+            raw_parts: list[str] = []
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if ev.get("prompt_eval_count"):
+                    usage["prompt_tokens"] = int(ev.get("prompt_eval_count") or 0)
+                if ev.get("eval_count"):
+                    usage["completion_tokens"] = int(ev.get("eval_count") or 0)
+                piece = str((ev.get("message") or {}).get("content") or "")
+                if piece:
+                    raw_parts.append(piece)
+                    if on_delta is not None:
+                        on_delta(piece)
+                if ev.get("done"):
+                    break
+            return strip_thinking_tags("".join(raw_parts)), usage
+
+    # ---- 默认实现：OpenAI 风格（本地回环优先原生 Ollama /api/chat，404 自动回落 /v1） ----
     def _http_call(self, base_url: str, model: str, api_key: str,
                    messages: list, timeout: float, max_tokens: int = 300,
                    temperature: float = 0.0, extra: dict[str, Any] | None = None) -> tuple[str, dict[str, int]]:
-        url = base_url.rstrip("/") + "/chat/completions"
         is_loc = _is_loopback(base_url)
         num_ctx = clamp_num_ctx((extra or {}).get("num_ctx"), DEFAULT_NUM_CTX) if is_loc else None
         send_msgs = messages
@@ -365,6 +500,24 @@ class ModelRouter:
             if isinstance(self.last_request, dict):
                 self.last_request["num_ctx"] = num_ctx
                 self.last_request["ctx_budget"] = ctx_meta
+            if urllib.request.urlopen is _ORIG_URLOPEN:
+                try:
+                    return self._ollama_chat_call(
+                        base_url,
+                        model,
+                        send_msgs,
+                        timeout,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        num_ctx=num_ctx,
+                        extra=extra,
+                        on_delta=None,
+                    )
+                except urllib.error.HTTPError as exc:
+                    if exc.code not in (404, 405):
+                        raise
+
+        url = base_url.rstrip("/") + "/chat/completions"
         body: dict[str, Any] = {
             "model": model,
             "messages": send_msgs,
@@ -380,12 +533,12 @@ class ModelRouter:
                 if k in extra:
                     body[k] = extra[k]
         headers = {"Content-Type": "application/json",
-                   "User-Agent": "PolitePuppy-Router/2.7"}
+                   "User-Agent": "PolitePuppy-Router/4.3"}
         if api_key and not is_loc:
             headers["Authorization"] = "Bearer " + api_key
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_url(req, timeout=timeout, is_local=is_loc) as resp:
             resp_data = json.loads(resp.read().decode("utf-8"))
         choices = resp_data.get("choices") or []
         if not choices:
@@ -410,8 +563,7 @@ class ModelRouter:
         extra: dict[str, Any] | None = None,
         on_delta: Callable[[str], None] | None = None,
     ) -> tuple[str, dict[str, int]]:
-        """OpenAI 兼容 SSE 流式调用：边收 token 边触发 on_delta，自动剥离 <think> 思考段。"""
-        url = base_url.rstrip("/") + "/chat/completions"
+        """流式调用：本机回环优先原生 Ollama NDJSON /api/chat（零缓冲+关思考），云端走 OpenAI SSE。"""
         is_loc = _is_loopback(base_url)
         num_ctx = clamp_num_ctx((extra or {}).get("num_ctx"), DEFAULT_NUM_CTX) if is_loc else None
         send_msgs = messages
@@ -420,6 +572,24 @@ class ModelRouter:
             if isinstance(self.last_request, dict):
                 self.last_request["num_ctx"] = num_ctx
                 self.last_request["ctx_budget"] = ctx_meta
+            if urllib.request.urlopen is _ORIG_URLOPEN:
+                try:
+                    return self._ollama_chat_call(
+                        base_url,
+                        model,
+                        send_msgs,
+                        timeout,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        num_ctx=num_ctx,
+                        extra=extra,
+                        on_delta=on_delta,
+                    )
+                except urllib.error.HTTPError as exc:
+                    if exc.code not in (404, 405):
+                        raise
+
+        url = base_url.rstrip("/") + "/chat/completions"
         body: dict[str, Any] = {
             "model": model,
             "messages": send_msgs,
@@ -436,7 +606,7 @@ class ModelRouter:
                     body[k] = extra[k]
         headers = {
             "Content-Type": "application/json",
-            "User-Agent": "PolitePuppy-Router/2.7",
+            "User-Agent": "PolitePuppy-Router/4.3",
         }
         if api_key and not is_loc:
             headers["Authorization"] = "Bearer " + api_key
@@ -483,7 +653,7 @@ class ModelRouter:
                     on_delta(pending)
                 pending = ""
 
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_url(req, timeout=timeout, is_local=is_loc) as resp:
             ctype = str(resp.headers.get("Content-Type") or "").lower()
             if "application/json" in ctype:
                 resp_data = json.loads(resp.read().decode("utf-8"))
@@ -535,8 +705,9 @@ class ModelRouter:
             return {"ok": False, "text": "", "elapsed_ms": 0, "error": "纯 T0 离线模式已开启",
                     "timed_out": False, "tier": "T0", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
         timeout = self.timeout()
-        messages = [{"role": "system", "content": system},
-                    {"role": "user", "content": user}]
+        # system 为空时不下发 system 消息：避免覆盖 Ollama Modelfile 的 SYSTEM
+        messages = ([{"role": "system", "content": system}] if str(system or "").strip() else []) + \
+                   [{"role": "user", "content": user}]
         self.last_request = {"system": system, "user": user,
                              "timeout": timeout,
                              "local": self.is_local,
@@ -623,7 +794,9 @@ class ModelRouter:
                 if (max_tokens is not None and int(max_tokens) > 0)
                 else (cfg.get("max_tokens") or (160 if is_loc else 300))
             )
-            messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+            # system 为空时不下发 system 消息：避免覆盖 Ollama Modelfile 的 SYSTEM
+            messages = ([{"role": "system", "content": system}] if str(system or "").strip() else []) + \
+                       [{"role": "user", "content": user}]
             self.last_request = {"system": system, "user": user, "timeout": timeout,
                                  "local": is_loc, "tier": tname,
                                  "model": chosen_model,

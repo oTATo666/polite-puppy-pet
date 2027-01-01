@@ -90,10 +90,10 @@ CONFIG_FILE = DATA_DIR / "PuppyAgent.config.json"
 DEFAULTS = {
     "base_url": "http://127.0.0.1:11434/v1",     # 本机 Ollama（OpenAI 兼容口）
     "model": "",                                  # 由 PuppyAgent.config.json tiers.local.model 唯一决定
-    "num_ctx": 4096,
+    "num_ctx": 6144,
     "think": False,
     "api_key": "",
-    "temperature": 0.75,
+    "temperature": 0.6,
     "max_tokens": 300,
     "timeout": 180,
     "allow_danger": False,                        # 高危工具（删除）总开关
@@ -107,8 +107,8 @@ def _load_single_source_model_cfg(cfg_file: Path) -> dict[str, Any]:
         from puppy_agent.core.model_router import load_model_config
         return load_model_config(cfg_file)
     except Exception:
-        return {"local_model": "qwen-local-4b:latest", "local_base_url": "http://127.0.0.1:11434/v1",
-                "local_num_ctx": 4096, "tiers": {}, "warnings": [], "raw": {}}
+        return {"local_model": "qianzhu-9b-stage2-v2:latest", "local_base_url": "http://127.0.0.1:11434/v1",
+                "local_num_ctx": 6144, "tiers": {}, "warnings": [], "raw": {}}
 
 
 def _read_env_file(p: Path) -> dict:
@@ -138,12 +138,12 @@ class Config:
                 self.data.update(raw)
             self.data["base_url"] = mc.get("local_base_url") or self.data["base_url"]
             self.data["model"] = mc.get("local_model") or self.data["model"]
-            self.data["num_ctx"] = int(mc.get("local_num_ctx") or 4096)
+            self.data["num_ctx"] = int(mc.get("local_num_ctx") or 6144)
             local_tier = (mc.get("tiers") or {}).get("local") or {}
             self.data["think"] = bool(local_tier.get("think", False))
             self.warnings.extend(mc.get("warnings") or [])
         else:
-            self.data["model"] = "qwen-local-4b:latest"
+            self.data["model"] = "qianzhu-9b-stage2-v2:latest"
         # ② 桌宠的 .env（复用本机 Ollama 地址/模型，不用重复配）
         env = _read_env_file(app_dir() / ".env")
         if env.get("OLLAMA_BASE_URL"):

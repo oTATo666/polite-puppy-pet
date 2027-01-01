@@ -15,8 +15,8 @@
     "index.html": "31afd35880cfd15f1f463646d70226827db69390ac32d77550d2d0fce4bb7384"
   },
   "model_config": {
-    "local_model": "qwen-local-4b:latest",
-    "local_num_ctx": 4096,
+    "local_model": "qianzhu-9b-stage2-v2:latest",
+    "local_num_ctx": 6144,
     "cloud_model": "deepseek-chat"
   },
   "gates": {

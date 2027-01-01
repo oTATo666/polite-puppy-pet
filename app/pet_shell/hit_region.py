@@ -19,6 +19,8 @@ import logging
 import struct
 import sys
 import threading
+import time
+from collections import OrderedDict
 from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Callable
@@ -29,8 +31,12 @@ _LOG = logging.getLogger("ppn.hit_region")
 
 RDH_RECTANGLES = 1
 DEFAULT_ALPHA_THRESHOLD = 16
-DEFAULT_POLL_HZ = 30.0
+DEFAULT_POLL_HZ = 12.0
 PAUSED_POLL_INTERVAL_S = 0.5
+_QUIET_CHECK_INTERVAL_S = 0.5
+_MASK_CACHE_MAX = 32
+_MASK_CACHE_LOCK = threading.Lock()
+_MASK_CACHE: OrderedDict[tuple[Any, ...], "AlphaUnionMask"] = OrderedDict()
 
 # Win32 SHQueryUserNotificationState 枚举
 QUNS_NOT_PRESENT = 1            # 锁屏 / 屏保 / 快速切换用户
@@ -132,6 +138,27 @@ class AlphaUnionMask:
         win_h = max(1, int(window_height))
         if not path.is_file():
             return None
+        cache_key: tuple[Any, ...] | None = None
+        try:
+            resolved = str(path.resolve())
+            st = path.stat()
+            cache_key = (
+                resolved,
+                int(st.st_mtime_ns),
+                int(st.st_size),
+                win_w,
+                win_h,
+                int(padding_px),
+                int(shadow_pad_px),
+                int(alpha_threshold),
+            )
+            with _MASK_CACHE_LOCK:
+                cached = _MASK_CACHE.get(cache_key)
+                if cached is not None:
+                    _MASK_CACHE.move_to_end(cache_key)
+                    return cached
+        except OSError:
+            cache_key = None
         try:
             with Image.open(path) as im:
                 n_frames = max(1, int(getattr(im, "n_frames", 1)))
@@ -186,7 +213,14 @@ class AlphaUnionMask:
         raw = binary.tobytes()
         if not any(raw):
             return None
-        return cls(win_w, win_h, raw, frame_count=n_frames, source_path=str(path))
+        mask = cls(win_w, win_h, raw, frame_count=n_frames, source_path=str(path))
+        if cache_key is not None:
+            with _MASK_CACHE_LOCK:
+                _MASK_CACHE[cache_key] = mask
+                _MASK_CACHE.move_to_end(cache_key)
+                while len(_MASK_CACHE) > _MASK_CACHE_MAX:
+                    _MASK_CACHE.popitem(last=False)
+        return mask
 
     def hit_test(self, x: int, y: int) -> bool:
         """判断窗口内局部坐标 (x, y) 是否命中不透明轮廓区。"""
@@ -365,6 +399,12 @@ class PetInteractionLoop:
         self._pause_reason: str = "active"
         self._last_cursor_hit: bool = True
         self._ticks: int = 0
+        # 轮廓矩形缓存：签名不变时绝不重复跑 to_rects（高频纯 Python 游程会抢 GIL 拖垮 UI 线程）
+        self._rects_cache: list[tuple[int, int, int, int]] | None = None
+        self._rects_sig: Any = None
+        # 后台轮询中按 0.5s 节流 SHQueryUserNotificationState，减少 Win32 频繁调用开销
+        self._quiet_cache_at: float = 0.0
+        self._quiet_cache_val: tuple[bool, str] = (False, "active")
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -423,7 +463,7 @@ class PetInteractionLoop:
         self.step_once()
         return self.status()
 
-    def step_once(self) -> dict[str, Any]:
+    def step_once(self, *, _from_loop: bool = False) -> dict[str, Any]:
         """执行单步状态评估：全屏/锁屏/隐藏判定 + 安全兜底轮廓同步 + 光标命中检测。"""
         visible = True
         try:
@@ -434,10 +474,16 @@ class PetInteractionLoop:
         if not visible:
             should_pause, reason = True, "window_hidden"
         else:
-            try:
-                should_pause, reason = self._quiet_fn()
-            except Exception:  # noqa: BLE001
-                should_pause, reason = False, "active"
+            now_mono = time.monotonic()
+            if _from_loop and self._quiet_cache_at > 0.0 and (now_mono - self._quiet_cache_at) < _QUIET_CHECK_INTERVAL_S:
+                should_pause, reason = self._quiet_cache_val
+            else:
+                try:
+                    should_pause, reason = self._quiet_fn()
+                except Exception:  # noqa: BLE001
+                    should_pause, reason = False, "active"
+                self._quiet_cache_at = now_mono
+                self._quiet_cache_val = (should_pause, reason)
 
         pause_changed = False
         with self._lock:
@@ -477,8 +523,10 @@ class PetInteractionLoop:
             extra_rects = [(0, 0, mask.width, bubble_h)]
 
         sig = (mask_ver, bool(bubble_visible), mask.width, mask.height)
-        rects = mask.to_rects(extra_rects=extra_rects)
-        self.controller.apply_rects(rects, signature=sig)
+        if self._rects_cache is None or sig != self._rects_sig:
+            self._rects_cache = mask.to_rects(extra_rects=extra_rects)
+            self._rects_sig = sig
+        self.controller.apply_rects(self._rects_cache, signature=sig)
 
         # 全局光标命中诊断（纯 GetCursorPos，零全局钩子）
         pos = self._cursor_fn()
@@ -495,7 +543,7 @@ class PetInteractionLoop:
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
-                self.step_once()
+                self.step_once(_from_loop=True)
             except Exception as exc:  # noqa: BLE001
                 _LOG.warning("PetInteractionLoop 单步异常：%s", type(exc).__name__)
             wait_s = PAUSED_POLL_INTERVAL_S if self.paused else self.active_interval_s

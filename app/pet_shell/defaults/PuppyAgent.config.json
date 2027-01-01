@@ -1,7 +1,7 @@
 {
   "base_url": "http://127.0.0.1:11434/v1",
-  "model": "qwen-local-4b:latest",
-  "temperature": 0.75,
+  "model": "qianzhu-9b-stage2-v2:latest",
+  "temperature": 0.6,
   "max_tokens": 300,
   "timeout": 180,
   "allow_danger": false,
@@ -9,21 +9,23 @@
   "tiers": {
     "local": {
       "base_url": "http://127.0.0.1:11434/v1",
-      "model": "qwen-local-4b:latest",
-      "num_ctx": 4096,
-      "max_tokens": 160,
-      "casual_max_tokens": 96,
-      "temperature": 0.7,
-      "timeout": 8,
+      "model": "qianzhu-9b-stage2-v2:latest",
+      "num_ctx": 6144,
+      "max_tokens": 2048,
+      "casual_max_tokens": 128,
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20,
+      "timeout": 60,
       "think": false,
-      "keep_alive": "10m"
+      "keep_alive": "15m"
     },
     "cloud": {
       "base_url": "https://api.deepseek.com/v1",
       "model": "deepseek-chat",
       "api_key_env": "PUPPY_API_KEY",
       "max_tokens": 300,
-      "casual_max_tokens": 96,
+      "casual_max_tokens": 128,
       "timeout": 10,
       "thinking": false
     }

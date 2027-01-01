@@ -129,6 +129,11 @@ DEFAULTS: dict[str, Any] = {
             },
         ],
     },
+    "treppenwitz": {
+        "python": "",
+        "root": "",
+        "timeout_s": 5.0,
+    },
 }
 
 _FORBIDDEN_KEYS = {

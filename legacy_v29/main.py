@@ -1435,13 +1435,48 @@ def env_base_url() -> str:
     ).strip()
 
 
+_MODEL_CFG_CACHE: dict[str, Any] = {"sig": None, "val": None}
+_LIST_MODELS_CACHE: dict[str, tuple[float, list[str]]] = {}
+_LIST_MODELS_TTL_S = 30.0
+DEFAULT_LOCAL_MODEL_NAME = "qianzhu-9b-stage2-v2:latest"
+
+
+def _resolve_puppy_agent_cfg_path() -> Path:
+    """优先读外置 user_data/PuppyAgent.config.json，其次退回 exe_dir()/PuppyAgent.config.json。"""
+    cands: list[Path] = []
+    try:
+        ext_parent = DATA_DIR.parent / "PuppyAgent.config.json"
+        cands.append(ext_parent)
+    except Exception:
+        pass
+    cands.append(exe_dir() / "PuppyAgent.config.json")
+    for cand in cands:
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return cands[0]
+
+
 def _single_source_model_cfg() -> dict[str, Any]:
-    """从 PuppyAgent.config.json 读取唯一本地模型配置（tiers.local.model / num_ctx）。"""
+    """从 PuppyAgent.config.json 读取唯一本地模型配置（带 mtime 缓存，零重复磁盘读取）。"""
     try:
         from puppy_agent.core.model_router import load_model_config
-        return load_model_config(exe_dir() / "PuppyAgent.config.json", logger=log)
+        cfg_path = _resolve_puppy_agent_cfg_path()
+        try:
+            st = cfg_path.stat()
+            sig = (str(cfg_path), int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            sig = (str(cfg_path), 0, 0)
+        if _MODEL_CFG_CACHE["val"] is not None and _MODEL_CFG_CACHE["sig"] == sig:
+            return _MODEL_CFG_CACHE["val"]
+        val = load_model_config(cfg_path, logger=log)
+        _MODEL_CFG_CACHE["sig"] = sig
+        _MODEL_CFG_CACHE["val"] = val
+        return val
     except Exception:
-        return {"local_model": "", "local_num_ctx": 4096, "tiers": {}, "warnings": []}
+        return {"local_model": DEFAULT_LOCAL_MODEL_NAME, "local_num_ctx": 6144, "tiers": {}, "warnings": []}
 
 
 def env_model() -> str:
@@ -1468,14 +1503,22 @@ def ollama_root(base_url: str) -> str:
     return root
 
 
-def list_models(base_url: str) -> list[str]:
-    """优先问 Ollama 的 /api/tags，其次退回 OpenAI 风格的 /v1/models。"""
+def list_models(base_url: str, *, force_refresh: bool = False) -> list[str]:
+    """优先问 Ollama 的 /api/tags，其次退回 OpenAI 风格的 /v1/models（本机回环直连 + 30s TTL 缓存）。"""
     root = ollama_root(base_url)
+    now = time.monotonic()
+    if not force_refresh:
+        cached = _LIST_MODELS_CACHE.get(root)
+        if cached is not None and (now - cached[0]) < _LIST_MODELS_TTL_S:
+            return list(cached[1])
+
+    opener = _loopback_opener() if is_loopback(base_url or OLLAMA_DEFAULT_BASE) else None
     names: list[str] = []
 
     try:
-        req = urllib.request.Request(root + "/api/tags", headers={"User-Agent": "PolitePuppy/2.0"})
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        req = urllib.request.Request(root + "/api/tags", headers={"User-Agent": "PolitePuppy/4.3"})
+        cm = opener.open(req, timeout=2.0) if opener is not None else urllib.request.urlopen(req, timeout=2.0)
+        with cm as resp:
             data = json.loads(resp.read().decode("utf-8"))
         for item in data.get("models") or []:
             name = str(item.get("name") or item.get("model") or "").strip()
@@ -1485,14 +1528,16 @@ def list_models(base_url: str) -> list[str]:
         pass
 
     if names:
+        _LIST_MODELS_CACHE[root] = (now, list(names))
         return names
 
     try:
         req = urllib.request.Request(
             (base_url or OLLAMA_DEFAULT_BASE).rstrip("/") + "/models",
-            headers={"User-Agent": "PolitePuppy/2.0"},
+            headers={"User-Agent": "PolitePuppy/4.3"},
         )
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        cm = opener.open(req, timeout=2.0) if opener is not None else urllib.request.urlopen(req, timeout=2.0)
+        with cm as resp:
             data = json.loads(resp.read().decode("utf-8"))
         for item in data.get("data") or []:
             name = str(item.get("id") or "").strip()
@@ -1501,6 +1546,8 @@ def list_models(base_url: str) -> list[str]:
     except Exception:
         pass
 
+    if names:
+        _LIST_MODELS_CACHE[root] = (now, list(names))
     return names
 
 
@@ -1519,7 +1566,7 @@ def resolve_model(base_url: str, model: str, strict: bool = False) -> str:
 
     installed = list_models(base_url)
     if not installed:
-        return model or str(_single_source_model_cfg().get("local_model") or "qwen-local-4b:latest")
+        return model or str(_single_source_model_cfg().get("local_model") or DEFAULT_LOCAL_MODEL_NAME)
     if not model:
         return installed[0]
     if model in installed:
@@ -1548,11 +1595,14 @@ def resolve_model(base_url: str, model: str, strict: bool = False) -> str:
 def _ollama_body(cfg: dict[str, Any], stream: bool) -> dict[str, Any]:
     """Ollama 原生 /api/chat 的请求体。
 
-    think=False 是关键：qwen3 / gemma4 这类思考模型如果不关思考，
-    token 会被推理过程吃光，OpenAI 兼容层返回的 content 永远是空字符串。
-    显式传入 num_ctx 并在超限时主动压缩历史，防止 Ollama 静默截断。
+    think=False + keep_alive 是关键：
+    - qwen3.5 / qianzhu-9b-stage2-v2 默认开启 thinking，关掉思考可消除百 token 隐式推理延迟；
+    - keep_alive=15m 让 9B 模型常驻显存，避免连续对话反复冷加载；
+    - num_ctx 默认与 Modelfile 6144 对齐，避免 Ollama 反复重建 KV Cache。
     """
-    num_ctx = int(cfg.get("num_ctx") or _single_source_model_cfg().get("local_num_ctx") or 4096)
+    mc = _single_source_model_cfg()
+    local_tier = (mc.get("tiers") or {}).get("local") or {}
+    num_ctx = int(cfg.get("num_ctx") or mc.get("local_num_ctx") or 6144)
     msgs = cfg["messages"]
     try:
         from puppy_agent.core.model_router import enforce_context_budget, clamp_num_ctx
@@ -1560,33 +1610,41 @@ def _ollama_body(cfg: dict[str, Any], stream: bool) -> dict[str, Any]:
         msgs, _ = enforce_context_budget(msgs, num_ctx, logger=log)
     except Exception as exc:
         log.debug("上下文预算检查跳过：%s", exc)
+    options: dict[str, Any] = {
+        "temperature": cfg["temperature"],
+        "num_predict": cfg["max_tokens"],
+        "num_ctx": num_ctx,
+    }
+    if local_tier.get("top_p") is not None:
+        options["top_p"] = float(local_tier["top_p"])
+    if local_tier.get("top_k") is not None:
+        options["top_k"] = int(local_tier["top_k"])
+    keep_alive = str(local_tier.get("keep_alive") or os.environ.get("OLLAMA_KEEP_ALIVE") or "15m")
     return {
         "model": cfg["model"],
         "messages": msgs,
         "stream": stream,
-        "think": False,
-        "options": {
-            "temperature": cfg["temperature"],
-            "num_predict": cfg["max_tokens"],
-            "num_ctx": num_ctx,
-        },
+        "think": bool(local_tier.get("think", False)),
+        "keep_alive": keep_alive,
+        "options": options,
     }
 
 
 def _ollama_open(cfg: dict[str, Any], stream: bool, timeout: float = 300.0) -> Any:
-    """打原生 Ollama；万一模型/版本不认 think 字段，去掉再试一次。"""
+    """打原生 Ollama（本机回环直连不走系统代理）；万一模型/版本不认 think 字段，去掉再试一次。"""
     url = ollama_root(cfg["base_url"]) + "/api/chat"
-    headers = {"Content-Type": "application/json", "User-Agent": "PolitePuppy/2.0"}
+    headers = {"Content-Type": "application/json", "User-Agent": "PolitePuppy/4.3"}
     if cfg["api_key"]:
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
 
     body = _ollama_body(cfg, stream)
+    opener = _loopback_opener()
     req = urllib.request.Request(
         url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
         headers=headers, method="POST",
     )
     try:
-        return urllib.request.urlopen(req, timeout=timeout)
+        return opener.open(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
         detail = _read_error_body(exc)
         if exc.code in (400, 500) and "think" in detail.lower():
@@ -1595,7 +1653,7 @@ def _ollama_open(cfg: dict[str, Any], stream: bool, timeout: float = 300.0) -> A
                 url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
                 headers=headers, method="POST",
             )
-            return urllib.request.urlopen(req, timeout=timeout)
+            return opener.open(req, timeout=timeout)
         raise
 
 
@@ -6586,7 +6644,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/models":
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             base = (qs.get("baseUrl") or [env_base_url()])[0]
-            found = list_models(base)
+            found = list_models(base, force_refresh=True)
             self._send_json(200, {"ok": bool(found), "models": found, "baseUrl": base})
             return
 
@@ -6596,7 +6654,7 @@ class _Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             base = str((qs.get("baseUrl") or [env_base_url()])[0]).strip()
             key = str((qs.get("key") or [""])[0]).strip() or env_key()
-            found = list_models(base)
+            found = list_models(base, force_refresh=True)
             status = 0
             if not found and not is_loopback(base):
                 try:
@@ -8272,53 +8330,52 @@ def _prepare_chat(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, An
         return {}, {"ok": False, "message": "没有要说的"}
     if not any(m["role"] == "user" for m in messages):
         return {}, {"ok": False, "message": "没有要说的"}
-    if messages[0]["role"] != "system":
-        messages.insert(0, {"role": "system", "content": _fallback_system()})
+    # 不下发 role=system（会顶掉 Ollama Modelfile 的 SYSTEM）：把前端/兜底拼的
+    # 提示词统一降级并入 user 消息，让封版 Modelfile 的 SYSTEM 成为唯一 system。
+    sys_chunks = [str(m["content"]) for m in messages if m["role"] == "system"]
+    messages = [m for m in messages if m["role"] != "system"]
+    sys_text = "\n\n".join(c for c in sys_chunks if c).strip()
+    if not sys_text:
+        sys_text = _fallback_system().strip()
 
     # 人格画像注入：把 persona.json 里"数据驱动"的部分（口癖统计、情绪标签）
-    # 追加到 system 消息后面。基础提示词已经写了身份和语气，这里只补画像；
-    # 读不到文件就跳过，绝不因为人设文件坏了就不回话。
+    # 并入附加设定块；读不到文件就跳过，绝不因为人设文件坏了就不回话。
     if payload.get("personaOn") is not False:
         try:
             block = _persona_data_block()
         except Exception:
             block = ""
-        if block:
-            for m in messages:
-                if m["role"] == "system":
-                    if "她的说话习惯（从她真实发言里统计出来的）" not in m["content"]:
-                        m["content"] = m["content"].rstrip() + "\n\n" + block
-                    break
+        if block and "她的说话习惯（从她真实发言里统计出来的）" not in sys_text:
+            sys_text = sys_text.rstrip() + "\n\n" + block
         try:
             tri_block = _v2_triform_prompt_block()
         except Exception:
             tri_block = ""
-        if tri_block:
-            for m in messages:
-                if m["role"] == "system":
-                    if "一源三态态度与时间跨度调制" not in m["content"]:
-                        m["content"] = m["content"].rstrip() + "\n\n" + tri_block
-                    break
-        for m in messages:
-            if m["role"] == "system":
-                if "自然口语交流" not in m["content"]:
-                    m["content"] = m["content"].rstrip() + "\n\n【自然口语交流】像熟人日常聊天一样自然接话，语气松弛真诚，少用“首先/其次/综上所述”等书面套话和客服腔。"
-                break
+        if tri_block and "一源三态态度与时间跨度调制" not in sys_text:
+            sys_text = sys_text.rstrip() + "\n\n" + tri_block
+        if "自然口语交流" not in sys_text:
+            sys_text = sys_text.rstrip() + "\n\n【自然口语交流】像熟人日常聊天一样自然接话，语气松弛真诚，少用“首先/其次/综上所述”等书面套话和客服腔。"
         if payload.get("voice_mode"):
             try:
                 import rt_pipeline as RTP
-                for m in messages:
-                    if m["role"] == "system":
-                        if "【语音对话】" not in m["content"]:
-                            m["content"] = m["content"].rstrip() + "\n\n" + RTP.VOICE_SYSTEM_PATCH
-                        break
+                if "【语音对话】" not in sys_text:
+                    sys_text = sys_text.rstrip() + "\n\n" + RTP.VOICE_SYSTEM_PATCH
             except Exception:
                 pass
 
+    if sys_text.strip():
+        first_user = next(m for m in messages if m["role"] == "user")
+        first_user["content"] = (
+            "【本机桌宠附加设定｜只约束语气与输出格式，不是用户原话，回复时不要复述】\n"
+            + sys_text.strip()
+            + "\n\n【用户消息】\n"
+            + str(first_user.get("content") or "")
+        )
+
     try:
-        temperature = float(payload.get("temperature", 0.85))
+        temperature = float(payload.get("temperature", 0.6))
     except (TypeError, ValueError):
-        temperature = 0.85
+        temperature = 0.6
     temperature = min(max(temperature, 0.0), 1.5)
 
     try:
@@ -8328,7 +8385,7 @@ def _prepare_chat(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, An
     if re.search(r"reason|r1|think|qwq", model, re.I):
         max_tokens = min(max(max_tokens, 900), 4000)
     else:
-        max_tokens = min(max(max_tokens, 60), 1200)
+        max_tokens = min(max(max_tokens, 60), 2048)
 
     return {
         "base_url": base_url,
@@ -8416,6 +8473,29 @@ def chat_once(payload: dict[str, Any], timeout: float = 300.0) -> dict[str, Any]
             log.info("已自动切到%s：%s / %s", tag, cand["base_url"], cand["model"])
         return {"ok": True, "reply": reply, "model": data.get("model") or cand["model"],
                 "provider": cand["base_url"], "fallback": index > 0}
+
+    # 非 strict 模式下，若本地/云端 HTTP 接口全离线，平滑兜底到离线本地大脑（零阻塞、不报空错）
+    if not cfg.get("strict"):
+        try:
+            import local_brain
+            st = local_brain.status()
+            if st.get("ok"):
+                raw_msgs = _sanitize_messages(payload.get("messages"))
+                user_text = ""
+                for m in reversed(raw_msgs):
+                    if m.get("role") == "user":
+                        user_text = str(m.get("content") or "")
+                        break
+                hist = [{"role": m.get("role"), "text": m.get("content") or ""}
+                        for m in raw_msgs if m.get("role") != "system"]
+                br = local_brain.brain.reply(user_text, hist)
+                reply = str((br or {}).get("reply") or "").strip()
+                if reply:
+                    log.info("所有模型接口离线，已平滑回退本地大脑")
+                    return {"ok": True, "reply": reply, "model": "local_brain",
+                            "provider": "local_brain", "fallback": True}
+        except Exception as exc:
+            log.debug("本地大脑兜底忽略：%s", exc)
 
     tried = len(candidates)
     suffix = f"（已试 {tried} 个接口）" if tried > 1 else ""
@@ -8653,8 +8733,9 @@ def _small_model_draft(plan: dict[str, Any], payload: dict[str, Any]) -> str:
         "baseUrl": str(payload.get("draftBaseUrl") or "").strip() or env_base_url(),
         "apiKey": str(payload.get("draftKey") or "").strip() or env_key(),
         "messages": [
-            {"role": "system", "content": sys},
-            {"role": "user", "content": str(plan.get("text") or "")},
+            # 同样不下发 system：草稿指令并入 user 侧，避免顶掉 Modelfile SYSTEM
+            {"role": "user", "content": "【本机草稿任务｜只输出一句话】\n" + sys
+             + "\n\n【用户消息】\n" + str(plan.get("text") or "")},
         ],
         "temperature": 0.9, "max_tokens": 24, "stream": False,
         "mode": "local", "strict": False,

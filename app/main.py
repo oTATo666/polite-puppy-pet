@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app.core import config, db, logging_setup, paths, resources, secrets
 
-__version__ = "4.2.0.dev0"
+__version__ = "4.3.0"
 
 
 def _build_parser() -> argparse.ArgumentParser:

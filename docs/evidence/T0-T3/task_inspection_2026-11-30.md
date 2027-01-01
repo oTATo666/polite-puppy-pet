@@ -92,7 +92,7 @@ T3 含 8 坏样本（外层改字节 / 内层改 1 字节锁定文件名 / 门�
 
 ## 六、T3 真实诺言 v1.5 交付包验证（fresh --verify 实跑）
 
-输入：`C:\Users\Na-Liu-PC2\Downloads\Promise_v1.5_PR-P5-13a_完整交付与验收包.zip`
+输入：`C:\Users\<user>\Downloads\Promise_v1.5_PR-P5-13a_完整交付与验收包.zip`
 （62,642,429 B 压缩 / 121,482,128 B 解压 / 4026 成员 / 最大压缩比 22.6:1）
 
 ```
