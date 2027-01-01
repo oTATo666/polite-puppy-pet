@@ -101,6 +101,8 @@ class MemoryToolsPlugin(Plugin):
         q = (args.get("q") or "").strip()
         if not q:
             return {"ok": False, "message": "搜什么？q 不能空"}
+        if not self._db().is_file():
+            return {"ok": True, "query": q, "count": 0, "items": [], "message": "记忆库尚未初始化"}
         limit = max(1, min(int(args.get("limit") or 10), 100))
         conn = self._connect()
         try:
@@ -116,6 +118,8 @@ class MemoryToolsPlugin(Plugin):
             conn.close()
 
     def _stats(self, _args: dict) -> dict:
+        if not self._db().is_file():
+            return {"ok": True, "stats": {"episodes": 0, "facts": 0, "relations": 0}, "initialized": False}
         conn = self._connect()
         try:
             out = {}
@@ -138,7 +142,10 @@ class MemoryToolsPlugin(Plugin):
                  "relation": "relations"}.get(mtype)
         if not table:
             return {"ok": False, "message": "类型只能是 episode / fact / relation"}
-        conn = sqlite3.connect(str(self._db()), timeout=5)
+        db = self._db()
+        if not db.is_file():
+            return {"ok": False, "message": "记忆库尚未初始化，无可遗忘记录"}
+        conn = sqlite3.connect(str(db), timeout=5)
         try:
             cur = conn.execute(
                 "UPDATE %s SET deleted = 1 WHERE id = ?" % table, (mid,))

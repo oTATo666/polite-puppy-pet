@@ -52,14 +52,20 @@
     /* 只保留深色投影且总外扩 <= 6px，确保完全落在 SetWindowRgn 轮廓内，
        绝不让白色光晕被轮廓硬裁成锯齿白边 */
     filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.34));
+    animation: ppn-breathe 3.8s ease-in-out infinite;
     transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, filter 0.18s ease;
     will-change: transform, opacity;
   }
+  @keyframes ppn-breathe {
+    0%, 100% { transform: scale(1) translateY(0); }
+    50% { transform: scale(1.014) translateY(-1px); }
+  }
   #pet-img:hover {
+    animation: none;
     transform: scale(1.03);
     filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.38));
   }
-  #pet-img:active { cursor: grabbing; transform: scale(0.96); }
+  #pet-img:active { animation: none; cursor: grabbing; transform: scale(0.96); }
   #pet-img.fading { opacity: 0.25; }
   @keyframes ppn-bounce {
     0% { transform: scale(1); }
@@ -132,6 +138,7 @@
     #bubble, .menu-item, .form-btn { transition: none !important; }
     .form-btn:hover, .form-btn:active { transform: none !important; }
     #pet-glow { transition: none !important; }
+    #pet-img, #pet-img.bouncing { animation: none !important; transition: none !important; transform: none !important; }
   }
 </style>
 </head>
@@ -280,6 +287,7 @@
         bubbleTimer = null;
       }
       bubble.classList.remove("show");
+      if (uiBubbleVisible) syncUiState({ bubble_visible: false });
       const frozen = freezeCurrentFrameToDataUrl();
       if (frozen) img.src = frozen;
     } else if (lastLiveSrc) {
@@ -306,6 +314,11 @@
     const targetPack = state.active_pack === "classic_v29" ? "chibi_desk_v4" : "classic_v29";
     togglePackText.textContent = targetPack === "classic_v29" ? "切回旧立绘 (classic_v29)" : "切回新动图 (chibi_desk_v4)";
     if (state.frame_src) {
+      const sameFrame = Boolean(prevKey && prevKey === nextKey && lastLiveSrc && img.complete && img.naturalWidth > 0);
+      if (sameFrame) {
+        img.style.display = "block";
+        return;
+      }
       const nextSrc = state.frame_src.startsWith("http")
         ? (state.frame_src + "?v=" + Date.now())
         : state.frame_src;
@@ -407,6 +420,10 @@
   });
 
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      hideMenu();
+      return;
+    }
     if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.code === "Space" || e.key === " " || e.key === "v" || e.key === "V") {
       e.preventDefault();

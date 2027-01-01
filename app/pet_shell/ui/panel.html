@@ -843,30 +843,72 @@
     }
   }
 
+  let chatSending = false;
+  const sentHistory = [];
+  let sentHistIdx = -1;
+
   async function sendChat() {
-    if (!api()) return;
+    if (!api() || chatSending) return;
     const input = document.getElementById("chat-input");
+    const sendBtn = document.getElementById("btn-chat-send");
     const text = input.value.trim();
     if (!text) return;
+    if (sentHistory[sentHistory.length - 1] !== text) {
+      sentHistory.push(text);
+      if (sentHistory.length > 30) sentHistory.shift();
+    }
+    sentHistIdx = sentHistory.length;
     input.value = "";
     document.getElementById("slash-popup").classList.remove("show");
     const box = document.getElementById("chat-messages");
     if (box.querySelector(".muted") && !box.querySelector(".msg-group")) box.innerHTML = "";
     appendMessageGroup("user", [text], "", "local");
 
-    const res = await api().chat_send(text, activeSessionId);
-    if (!res || !res.ok) {
-      appendMessageGroup("assistant", [(res && res.error) || "发送失败"], "错误", "local");
-      return;
+    chatSending = true;
+    if (sendBtn) sendBtn.disabled = true;
+    const thinkingEl = document.createElement("div");
+    thinkingEl.className = "msg-group assistant chat-thinking";
+    const thinkingBubble = document.createElement("div");
+    thinkingBubble.className = "msg-bubble muted";
+    thinkingBubble.textContent = "千逐思考中…";
+    thinkingEl.appendChild(thinkingBubble);
+    box.appendChild(thinkingEl);
+    box.scrollTop = box.scrollHeight;
+
+    try {
+      const res = await api().chat_send(text, activeSessionId);
+      thinkingEl.remove();
+      if (!res || !res.ok) {
+        appendMessageGroup("assistant", [(res && res.error) || "发送失败"], "错误", "local");
+        return;
+      }
+      const meta = `${res.badge || "本地"}${res.latency_ms ? (" · " + res.latency_ms + "ms") : ""}${res.voice_played ? " · 🔊" : ""}`;
+      appendMessageGroup("assistant", res.bubbles || [res.reply], meta, res.route);
+      if (res.sessions) renderSessions(res.sessions, res.session_id || activeSessionId);
+      if (res.action === "form_switched") loadChat(activeSessionId);
+    } catch (err) {
+      thinkingEl.remove();
+      appendMessageGroup("assistant", ["发送异常：" + (err && err.message ? err.message : String(err))], "错误", "local");
+    } finally {
+      if (thinkingEl.parentNode) thinkingEl.remove();
+      chatSending = false;
+      if (sendBtn) sendBtn.disabled = false;
+      input.focus();
     }
-    const meta = `${res.badge || "本地"}${res.latency_ms ? (" · " + res.latency_ms + "ms") : ""}${res.voice_played ? " · 🔊" : ""}`;
-    appendMessageGroup("assistant", res.bubbles || [res.reply], meta, res.route);
-    if (res.sessions) renderSessions(res.sessions, res.session_id || activeSessionId);
-    if (res.action === "form_switched") loadChat(activeSessionId);
   }
 
   document.getElementById("btn-chat-send").addEventListener("click", sendChat);
   document.getElementById("chat-input").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      document.getElementById("slash-popup").classList.remove("show");
+      return;
+    }
+    if (e.key === "ArrowUp" && e.target.value === "" && sentHistory.length > 0) {
+      e.preventDefault();
+      sentHistIdx = Math.max(0, sentHistIdx - 1);
+      e.target.value = sentHistory[sentHistIdx] || "";
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); }
   });
   document.getElementById("chat-input").addEventListener("input", (e) => {

@@ -239,6 +239,11 @@ class TriformMemoryHub:
             existed = path.is_file() and path.stat().st_size > 0
             conn = sqlite3.connect(str(path), timeout=2.0)
             try:
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    conn.execute("PRAGMA synchronous=NORMAL")
+                except sqlite3.Error:
+                    pass
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS personal_memories ("
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -285,6 +290,11 @@ class TriformMemoryHub:
 
         conn = sqlite3.connect(str(self._shared_path), timeout=2.0)
         try:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.Error:
+                pass
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS shared_knowledge ("
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -318,6 +328,27 @@ class TriformMemoryHub:
         ak = allow_kinds if allow_kinds is not None else CORE_PERSONA_MEMORY[role_id]["allow_kinds"]
         existing = self.query_personal(role_id, note[:24], limit=5, record_access=False)
         decision, score = admit_memory(note, kind, ak, existing, is_user_correction=is_user_correction)
+        if decision == "merge_or_skip":
+            best_id = None
+            best_sim = -1.0
+            for item in existing:
+                sim = max_similarity(note, [item])
+                if sim > best_sim and item.get("id") is not None:
+                    best_sim = sim
+                    best_id = int(item["id"])
+            if best_id is not None:
+                conn = sqlite3.connect(str(self._personal_paths[role_id]), timeout=2.0)
+                try:
+                    conn.execute(
+                        "UPDATE personal_memories SET access_count = COALESCE(access_count, 0) + 1, "
+                        "last_access_ts = ?, importance = MIN(1.0, COALESCE(importance, 0.5) + 0.05) "
+                        "WHERE id = ?",
+                        (time.time(), best_id),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            return {"ok": True, "decision": decision, "score": score, "written": False, "reinforced_id": best_id}
         if decision != "write":
             return {"ok": True, "decision": decision, "score": score, "written": False}
 
